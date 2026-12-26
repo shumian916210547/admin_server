@@ -79,3 +79,7 @@ flowchart LR
 ### 个人登录设备管理（1.2.0）
 
 登录后调用 `GET /api/account/sessions` 查看本人当前会话和最近 50 次其他有效登录。只返回设备摘要、记录 ID 和活动时间。`POST /api/account/sessions/revoke` 需 CSRF，提交已确认的 `objectIds`（1–50 个互异记录 ID）。当前会话、非本人、已失效或跨企业目标均在写入前整批拒绝。客户端不能指定身份。用户更换企业后，旧企业签发且已登记的登录会被拒绝。
+
+### 组织成员复核（1.3.0）
+
+`GET /api/organization/member-review` 只面向当前企业系统管理员。`organizationId` 与 `includeDescendants` 限定组织，`category` 接受 all、disabled、delegates 或 missingRole，`searchBy` 仅支持 username、name，`keyword` 最长 64 字符。分类统计包含同范围的全部匹配记录，明细按创建时间与 ID 倒序分页，最多 100 行。复核不返回联系方式或组织权限明细。普通成员查询只取必要字段，不展开岗位与组织对象。

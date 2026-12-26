@@ -493,11 +493,12 @@ async function getOrganizationOverview(auth) {
  * 分页读取当前 Company 的成员配置。成员列表不复用组织概览的全量加载，避免大型企业因浏览器内存或
  * 服务端配置上限无法维护第 10,001 名及之后的员工。
  * @param {{companyId: string, isAdmin?: boolean}} auth authenticate 中间件提供的可信认证上下文。
- * @param {{page?: unknown, pageSize?: unknown, keyword?: unknown} | undefined} input URL 查询参数；keyword 仅按账号包含检索。
+ * @param {{page?:unknown,pageSize?:unknown,keyword?:unknown,organizationId?:unknown,includeDescendants?:unknown,category?:unknown,searchBy?:unknown}} [input] URL 筛选，复核模式还可指定分类与姓名检索。
+ * @param {boolean} [review=false] 由路由固定。复核模式仅返回最小化列表和同范围分类计数。
  * @returns {Promise<{members: Array<Record<string, unknown>>, count: number, page: number, pageSize: number}>} 当前页成员 DTO 与总数。
  * @throws {import("../lib/http-error").HttpError} 非系统管理员、页码或检索词无效时抛出 400/403。
  */
-async function listOrganizationMembers(auth, input = {}) {
+async function listOrganizationMembers(auth, input = {}, review = false) {
   assertSystemAdministrator(auth);
   await ensureOrganizationInfrastructure();
   if (!input || typeof input !== "object" || Array.isArray(input)) throw badRequest("成员查询参数必须是对象");
@@ -510,33 +511,64 @@ async function listOrganizationMembers(auth, input = {}) {
   const organizationIds = organizationId
     ? await resolveOrganizationFilterIds(auth, organizationId, includeDescendants)
     : [];
-  const configureQuery = (query) => {
+  const category = review ? input.category ?? "all" : "all";
+  const searchBy = review ? input.searchBy ?? "username" : "username";
+  if (!["username", "name"].includes(searchBy)) throw badRequest("复核检索项无效");
+  // 各组独立计数，可重叠，普通成员页不产生额外计数请求。
+  const categories = ["all", "disabled", "delegates", "missingRole"];
+  if (!categories.includes(category)) throw badRequest("复核分类无效");
+
+  /**
+   * 对主组织和多组织两种存储格式应用完全相同的租户、分类和检索约束。
+   * @param {string} kind 已校验的复核分类。
+   * @param {string} [field] 内部组织指针字段名，无组织筛选时省略。
+   * @returns {Parse.Query} 未执行的受限用户查询，不写入。
+   */
+  function memberQuery(kind, field) {
+    const query = new Parse.Query(Parse.User);
     query.equalTo("company", pointer("Company", auth.companyId));
-    if (keyword) query.contains("username", keyword);
-  };
-  const buildMemberQuery = () => {
-    if (!organizationIds.length) {
-      const query = new Parse.Query(Parse.User);
-      configureQuery(query);
-      return query;
-    }
-    const pointers = organizationIds.map((id) => pointer(ORGANIZATION_CLASS, id));
-    const primaryQuery = new Parse.Query(Parse.User);
-    const associatedQuery = new Parse.Query(Parse.User);
-    configureQuery(primaryQuery);
-    configureQuery(associatedQuery);
-    primaryQuery.containedIn("organization", pointers);
-    associatedQuery.containedIn("organizationIds", pointers);
-    return Parse.Query.or(primaryQuery, associatedQuery);
-  };
-  const recordsQuery = buildMemberQuery();
-  const countQuery = buildMemberQuery();
-  recordsQuery.include(["role", "organization", "organizationIds", "organizationScopes"]);
+    if (keyword) query.contains(searchBy, keyword);
+    if (field) query.containedIn(field, organizationIds.map((id) => pointer(ORGANIZATION_CLASS, id)));
+    if (kind === "disabled") query.equalTo("isDelete", true);
+    if (kind === "delegates") query.equalTo("organizationAdmin", true);
+    if (kind === "missingRole") query.doesNotExist("role");
+    return query;
+  }
+  /**
+   * 用同一 OR 去重关联到多个部门的成员。
+   * @param {string} kind 已校验的复核分类。
+   * @returns {Parse.Query} 列表与总数共用相同范围，无网络副作用。
+   */
+  function scopedQuery(kind) {
+    return organizationIds.length
+      ? Parse.Query.or(memberQuery(kind, "organization"), memberQuery(kind, "organizationIds"))
+      : memberQuery(kind);
+  }
+  const recordsQuery = scopedQuery(category);
+  // DTO 仅使用关联 ID，无需展开成员的岗位和每个组织对象。
+  recordsQuery.select(review
+    ? ["username", "name", "role", "organizationAdmin", "isDelete"]
+    : ["username", "name", "nickname", "email", "phone", "mobilePhone", "role", "organization", "organizationIds", "organizationScopes", "organizationAdmin", "isDelete"]);
   recordsQuery.descending("createdAt");
+  recordsQuery.addDescending("objectId");
   recordsQuery.limit(pageSize);
   recordsQuery.skip((page - 1) * pageSize);
 
-  const [records, count] = await Promise.all([recordsQuery.find(master), countQuery.count(master)]);
+  const groups = review ? categories : ["all"];
+  const [records, ...counts] = await Promise.all([recordsQuery.find(master), ...groups.map((kind) => scopedQuery(kind).count(master))]);
+  const count = counts[groups.indexOf(category)];
+  if (review) {
+    const summary = Object.fromEntries(groups.map((kind, index) => [kind, counts[index]]));
+    const members = records.map((record) => ({
+      objectId: record.id,
+      username: record.get("username") || "",
+      name: record.get("name") || "",
+      hasRole: Boolean(pointerId(record.get("role"))),
+      disabled: record.get("isDelete") === true,
+      delegate: record.get("organizationAdmin") === true,
+    }));
+    return { category, summary, members, count, page, pageSize };
+  }
   return {
     members: records.map(memberDto),
     count,
@@ -572,8 +604,8 @@ async function resolveOrganizationFilterIds(auth, organizationId, includeDescend
   const result = [];
   const visited = new Set();
   const pending = [organizationId];
-  while (pending.length) {
-    const currentId = pending.shift();
+  for (let index = 0; index < pending.length; index += 1) {
+    const currentId = pending[index];
     if (!currentId || visited.has(currentId)) continue;
     visited.add(currentId);
     result.push(currentId);
@@ -880,8 +912,8 @@ async function resolveAccessibleOrganizationIds(auth) {
 
   const pending = rootIds.filter((id) => activeIds.has(id));
   const accessibleIds = new Set();
-  while (pending.length) {
-    const currentId = pending.shift();
+  for (let index = 0; index < pending.length; index += 1) {
+    const currentId = pending[index];
     if (!currentId || accessibleIds.has(currentId)) continue;
     accessibleIds.add(currentId);
     pending.push(...(childrenByParent.get(currentId) || []));
