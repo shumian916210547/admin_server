@@ -83,3 +83,7 @@ flowchart LR
 ### 组织成员复核（1.3.0）
 
 `GET /api/organization/member-review` 只面向当前企业系统管理员。`organizationId` 与 `includeDescendants` 限定组织，`category` 接受 all、disabled、delegates 或 missingRole，`searchBy` 仅支持 username、name，`keyword` 最长 64 字符。分类统计包含同范围的全部匹配记录，明细按创建时间与 ID 倒序分页，最多 100 行。复核不返回联系方式或组织权限明细。普通成员查询只取必要字段，不展开岗位与组织对象。
+
+### 动态表格查询与跨页导出（1.4.0）
+
+已授权的 `POST /api/data/query` 按真实 Schema 解析数字区间。`greaterThanOrEqualTo` 和 `lessThanOrEqualTo` 接受有限数值，拒绝反向、重复或与同字段其他条件冲突的范围。`sort: { field, direction }` 支持 asc 或 desc，限制为真实的单层标量字段，用 objectId 同向打破并列，并回传实际排序。不得混用旧 `descending`；旧协议限最多五个合法排序列。企业和组织范围单独构造，计数、分页和导出重查均需授权。

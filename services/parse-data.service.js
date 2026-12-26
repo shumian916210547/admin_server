@@ -482,7 +482,7 @@ async function authorizeAction(auth, className, action) {
 }
 
 /**
- * 将已授权查询的客户端筛选添加到独立 Query；company 始终忽略，日期区间只允许真实 Date 字段。
+ * 将已授权查询的客户端筛选添加到独立 Query；company 始终忽略，数值和时间区间严格匹配真实 Schema。
  * @param {Parse.Query} query 必填，不包含租户授权条件的筛选 Query。
  * @param {string} className 必填，已通过类名和操作权限校验的类名。
  * @param {{field: string, operator: string, value: unknown}} filter 必填，字段、白名单运算符与值。
@@ -514,6 +514,11 @@ async function addFilter(query, className, filter) {
   switch (operator) {
     case "greaterThanOrEqualTo":
     case "lessThanOrEqualTo": {
+      if (definition?.type === "Number") {
+        if (!Number.isFinite(value)) throw badRequest("数值区间必须使用有限数字。");
+        query[operator](field, value);
+        break;
+      }
       const date = normalizeFilterValue(value);
       if (definition?.type !== "Date" || !(date instanceof Date)) {
         throw badRequest("时间范围筛选仅支持日期字段和有效日期值。");
@@ -542,11 +547,75 @@ async function addFilter(query, className, filter) {
 }
 
 /**
+ * 检查区间两端，避免同字段精确条件或重复上下界被 Parse 悄悄覆盖。
+ * @param {Array<object>} filters 必填，已限制长度的客户端筛选，不含任何授权依据。
+ * @returns {void} 不访问数据库。忽略由服务端控制的企业条件。
+ * @throws {import("../lib/http-error").HttpError} 重复、冲突或数值下界大于上界时返回 400。
+ */
+function validateIntervals(filters) {
+  const fields = new Map();
+  for (const filter of filters) {
+    if (!filter || filter.field === "company") continue;
+    const { field, operator, value } = filter;
+    const current = fields.get(field) || new Map();
+    const interval = operator === "greaterThanOrEqualTo" || operator === "lessThanOrEqualTo";
+    if (interval && (current.has(operator) || current.has("other"))) throw badRequest("同一字段的范围条件冲突。");
+    if (!interval && (current.has("greaterThanOrEqualTo") || current.has("lessThanOrEqualTo"))) {
+      throw badRequest("同一字段不可混用范围与其他条件。");
+    }
+    current.set(interval ? operator : "other", value);
+    fields.set(field, current);
+    const lower = current.get("greaterThanOrEqualTo");
+    const upper = current.get("lessThanOrEqualTo");
+    if (Number.isFinite(lower) && Number.isFinite(upper) && lower > upper) throw badRequest("数值下界不能大于上界。");
+    if (lower?.__type === "Date" && upper?.__type === "Date" && normalizeValue(lower) > normalizeValue(upper)) {
+      throw badRequest("开始时间不能晚于结束时间。");
+    }
+  }
+}
+
+/**
+ * 对已授权查询应用排序。新协议只允许真实的标量列，用 objectId 打破并列，兼容原倒序参数。
+ * @param {Parse.Query} query 必填，已有租户及授权约束的查询。
+ * @param {string} className 必填，通过授权的类名。
+ * @param {{sort?:{field:string,direction:string},descending?:string}} input 查询请求，两种排序协议互斥。
+ * @returns {Promise<void>} 只改变排序，不读取业务行。字段或方向无效时抛出 400。
+ */
+async function applyOrder(query, className, input) {
+  if (input.sort === undefined && input.descending === undefined) return;
+  const fields = (await allSchemas()).get(className)?.fields || {};
+  /**
+   * 只允许单层标识符，严禁租户、认证、指针展开和原型属性。
+   * @param {string} field 待检查字段名。
+   * @returns {boolean} 已知系统排序列或 Schema 声明的可排序字段。
+   */
+  function canSort(field) {
+    if (typeof field !== "string" || !FIELD_NAME_PATTERN.test(field) || DANGEROUS_KEYS.has(field)) return false;
+    if (["objectId", "createdAt", "updatedAt"].includes(field)) return true;
+    return !RESERVED_SCHEMA_FIELDS.has(field) && field !== "password" && Object.hasOwn(fields, field) &&
+      ["Number", "String", "Date", "Boolean"].includes(fields[field].type);
+  }
+  if (input.sort === undefined) {
+    if (typeof input.descending !== "string" || input.descending.length > 1024) throw badRequest("倒序字段无效。");
+    const keys = input.descending.split(",");
+    if (keys.length > 5 || !keys.every(canSort)) throw badRequest("倒序字段无效。");
+    query.descending(input.descending);
+    return;
+  }
+  const { sort } = input;
+  if (input.descending !== undefined || !sort || typeof sort !== "object" || Array.isArray(sort) ||
+      !canSort(sort.field) || !["asc", "desc"].includes(sort.direction)) throw badRequest("排序字段或方向无效。");
+  const keys = sort.field === "objectId" ? ["objectId"] : [sort.field, "objectId"];
+  if (sort.direction === "asc") query.ascending(keys);
+  else query.descending(keys);
+}
+
+/**
  * 在服务端租户、角色和组织范围内执行通用数据查询。客户端筛选始终构建在独立 Query 中，再与
  * 强制范围以 `$and` 合并，确保筛选相同字段也不会覆盖授权约束。
  * @param {{companyId: string, isAdmin?: boolean, userId?: string, roleId?: string}} auth authenticate 中间件提供的可信认证上下文。
- * @param {{className: string, filters?: Array<Record<string, unknown>>, includeAll?: boolean, include?: string[], select?: string[], descending?: string, limit?: number, skip?: number}} input 查询条件；className 必填，filters 最多 50 项。
- * @returns {Promise<{data: Array<Record<string, unknown>>, count: number}>} 已序列化的当前页记录与范围内总数。
+ * @param {{className: string, filters?: Array<Record<string, unknown>>, includeAll?: boolean, include?: string[], select?: string[], descending?: string, sort?: {field:string,direction:string}, limit?: number, skip?: number}} input 查询条件；className 必填，filters 最多 50 项。
+ * @returns {Promise<{data: Array<Record<string, unknown>>, count: number, sort?: object}>} 当前页、范围内总数及显式指定的排序。
  * @throws {import("../lib/http-error").HttpError} 类名、筛选、权限或分页参数不合法时抛出 400/403。
  */
 async function queryRecords(auth, input) {
@@ -558,6 +627,7 @@ async function queryRecords(auth, input) {
     throw badRequest("filters 必须是最多 50 项的数组");
   }
 
+  validateIntervals(filters);
   const scopeQuery = new Parse.Query(resolveClass(className));
   await applyTenantScope(scopeQuery, className, auth);
   const filterQuery = new Parse.Query(resolveClass(className));
@@ -569,7 +639,7 @@ async function queryRecords(auth, input) {
   if (input.includeAll) query.includeAll();
   if (Array.isArray(input.include) && input.include.length) query.include(input.include);
   if (Array.isArray(input.select) && input.select.length) query.select(input.select.slice(0, 50));
-  if (input.descending) query.descending(input.descending);
+  await applyOrder(query, className, input);
 
   const limit = Math.min(Math.max(Number(input.limit) || 100, 1), 500);
   const skip = Math.min(Math.max(Number(input.skip) || 0, 0), 100_000);
@@ -580,6 +650,7 @@ async function queryRecords(auth, input) {
   return {
     data: records.map((record) => serialize(record, className)),
     count,
+    ...(input.sort ? { sort: { field: input.sort.field, direction: input.sort.direction } } : {}),
   };
 }
 
