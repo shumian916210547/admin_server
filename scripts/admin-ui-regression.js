@@ -108,7 +108,9 @@ async function checkViewport(page, name) {
 /** @returns {Promise<void>} 执行真实 Chromium 交互、异常和响应式回归；finally 释放浏览器资源。 */
 async function main() {
   const browser = await chromium.launch({ headless: true,
-    channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
+    ...(process.env.ADMIN_UI_BROWSER_EXECUTABLE
+      ? { executablePath: process.env.ADMIN_UI_BROWSER_EXECUTABLE }
+      : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }),
   });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: "block", reducedMotion: "reduce" });

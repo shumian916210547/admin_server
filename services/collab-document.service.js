@@ -343,10 +343,14 @@ async function importDocument(auth, documentId, file, requestId) {
   try {
     const updated = await withCollabTransaction(async (client) => {
       const locked = await client.query(
-        "SELECT current_revision, storage_limit_bytes FROM collab.documents WHERE id = $1::uuid AND company_id = $2 AND status = 'active' FOR UPDATE",
+        "SELECT current_revision, storage_limit_bytes, access_version FROM collab.documents WHERE id = $1::uuid AND company_id = $2 AND status = 'active' FOR UPDATE",
         [document.id, auth.companyId]
       );
       if (!locked.rowCount) throw collabError(409, "COLLAB_DOCUMENT_ARCHIVED", "文档当前不可导入");
+      // 文件检查与持久化之间可能发生撤权、所有权转移或归档再恢复，行锁内拒绝过期授权。
+      if (locked.rows[0].access_version !== document.access_version) {
+        throw collabError(409, "COLLAB_ACCESS_VERSION_CONFLICT", "分享配置已变化，请刷新后重新导入");
+      }
       assertDocumentFileSizeWithinLimit(locked.rows[0], stored.sizeBytes);
       const revision = Number(locked.rows[0].current_revision) + 1;
       const version = crypto.randomUUID();
