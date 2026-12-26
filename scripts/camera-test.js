@@ -11,7 +11,11 @@ const express = require("express");
 const { spawn } = require("child_process");
 
 /** 测试只使用随机临时存储、随机加密密钥与两个新建 Company，不读取或扫描真实摄像头。 */
+const browserRequired = process.env.CAMERA_TEST_BROWSER === "1";
+const apiOnly = process.env.CAMERA_TEST_API_ONLY === "1";
+assert.ok(!(browserRequired && apiOnly), "浏览器媒体验收与仅 API 模式冲突");
 const host = Object.values(os.networkInterfaces()).flat().find((item) => item && !item.internal && item.family === "IPv4" && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(item.address))?.address;
+assert.ok(host, "需要一个私网 IPv4 测试网卡，不能使用回环或公网地址");
 const temporary = path.resolve(os.tmpdir(), `shumian-camera-test-${crypto.randomUUID()}`);
 process.env.CAMERA_STORAGE_DIR = temporary;
 process.env.CAMERA_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
@@ -322,17 +326,22 @@ async function workspaceChecks(context) {
 /**
  * 通过本机 MediaMTX + FFmpeg 测试源验证真实转码、HLS 鉴权、停止清理和自动本地录像。
  * @param {object} context 必填，apiChecks 创建的隔离成员/设备。
- * @returns {Promise<void>} 可选媒体工具不存在时明确跳过；不接触真实摄像头。
+ * @returns {Promise<void>} 仅未指定媒体路径的非浏览器模式允许跳过。显式要求媒体时，工具不可执行或转码失败即拒绝通过。
  */
 async function mediaChecks(context) {
-  const executable = process.env.CAMERA_TEST_MEDIAMTX || path.resolve("resources/tools/mediamtx/mediamtx.exe");
-  try { await fs.access(executable); await media.requireFfmpeg(); }
-  catch { process.stdout.write("SKIP 真实视频链路：请安装 FFmpeg 和 CAMERA_TEST_MEDIAMTX 后重跑\n"); return; }
+  const executable = path.resolve(process.env.CAMERA_TEST_MEDIAMTX || "resources/tools/mediamtx/mediamtx.exe");
+  try { await fs.access(executable, fs.constants.X_OK); await media.requireFfmpeg(); }
+  catch {
+    if (browserRequired || process.env.CAMERA_TEST_MEDIAMTX) throw new Error("媒体验收需要可执行的 CAMERA_TEST_MEDIAMTX 和 FFmpeg");
+    process.stdout.write("SKIP 真实视频链路：请安装 FFmpeg 和 CAMERA_TEST_MEDIAMTX 后重跑\n");
+    return;
+  }
   const reserve = net.createServer();
   const port = await listen(reserve, host);
   await new Promise((resolve) => reserve.close(resolve));
   const configuration = path.join(temporary, "mediamtx.yml");
-  await fs.writeFile(configuration, `logLevel: error\nrtspAddress: ${host}:${port}\nrtspTransports: [tcp]\nrtmp: no\nhls: no\nwebrtc: no\nsrt: no\npaths:\n  all_others:\n`);
+  // 仅允许本机私网地址在 mock 路径读写合成信号，不开放其他发布入口。
+  await fs.writeFile(configuration, `logLevel: error\nrtspAddress: ${host}:${port}\nrtspTransports: [tcp]\nrtmp: no\nhls: no\nwebrtc: no\nsrt: no\nauthInternalUsers:\n  - user: any\n    ips: ["${host}/32"]\n    permissions:\n      - action: publish\n        path: mock\n      - action: read\n        path: mock\npaths:\n  mock:\n`);
   const server = spawn(executable, [configuration], { cwd: temporary, windowsHide: true, stdio: "ignore" });
   children.push(server);
   context.media = { port };
@@ -444,16 +453,21 @@ async function mediaChecks(context) {
  */
 async function main() {
   try {
-    assert.ok(host, "需要一个私网 IPv4 测试网卡");
+    const preflight = net.createServer();
+    await listen(preflight, host);
+    await new Promise((resolve) => preflight.close(resolve));
     await fs.mkdir(temporary, { recursive: true });
-    if (process.env.CAMERA_TEST_BROWSER === "1") await fs.access(path.resolve("../vue_admin/dist/index.html"));
+    if (browserRequired) await fs.access(path.resolve("../vue_admin/dist/index.html"));
     await unitChecks();
     const context = await apiChecks();
     await workspaceChecks(context);
-    await mediaChecks(context);
-    if (process.env.CAMERA_TEST_BROWSER === "1") {
+    if (!apiOnly) await mediaChecks(context);
+    if (browserRequired) {
       const { chromium } = require("playwright");
-      browser = await chromium.launch({ headless: true, ...(process.platform === "win32" ? { channel: process.env.CAMERA_TEST_BROWSER_CHANNEL || "msedge" } : {}) });
+      assert.ok(context.media, "缺少真实测试媒体源");
+      const executablePath = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
+      const channel = process.env.CAMERA_TEST_BROWSER_CHANNEL || process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined);
+      browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel }) });
       const browserContext = await browser.newContext();
       const page = await browserContext.newPage();
       const frontend = base;
@@ -479,11 +493,12 @@ async function main() {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.waitForFunction(() => [...document.querySelectorAll(".el-overlay")].every((element) => getComputedStyle(element).display === "none"));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2));
-      await page.screenshot({ path: path.resolve("../docs/camera-mobile-test.png"), fullPage: true });
+      await page.screenshot({ path: path.join(temporary, "camera-mobile-test.png"), fullPage: true });
       pass("真实浏览器菜单装配、编辑密码不回显和 390px 窄屏无横向溢出");
-      await require("./camera-workspace-browser").workspaceBrowserChecks(context, page, { camera, workspace, media, spawn, config, children, pass, delay });
+      await require("./camera-workspace-browser").workspaceBrowserChecks(context, page, { camera, workspace, media, spawn, config, children, pass, delay, temporary });
     }
-    process.stdout.write(`摄像头回归通过：${passed} 组\n`);
+    const scope = browserRequired ? "合成媒体与浏览器" : context.media ? "合成媒体，无浏览器" : "仅 API 与工作区";
+    process.stdout.write(`摄像头回归通过：${passed} 组（${scope}）\n`);
   } catch (error) { process.stderr.write(`${error.stack}\n`); process.exitCode = 1; }
   finally {
     await browser?.close();

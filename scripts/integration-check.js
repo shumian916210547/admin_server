@@ -66,7 +66,7 @@ async function listen(server, port) {
  * @param {object} client 必填，包含 cookie/csrf 的测试客户端，允许空对象。
  * @param {string} target 必填，/api 开头的路径。
  * @param {{method?: string, body?: object, form?: FormData, csrf?: boolean, origin?: string}} [options] 可选，HTTP 参数。
- * @returns {Promise<{status: number, data: any, response: Response}>} 响应及业务数据；网络错误继续抛出。
+ * @returns {Promise<{status: number, data: any, code?: string, response: Response}>} 响应及业务数据；网络错误继续抛出。
  */
 async function api(client, target, options = {}) {
   const method = options.method || "GET";
@@ -80,7 +80,7 @@ async function api(client, target, options = {}) {
   const cookie = response.headers.getSetCookie?.().filter((value) => value.startsWith(`${process.env.AUTH_COOKIE_NAME}=`)).at(-1);
   if (cookie) client.cookie = cookie.split(";", 1)[0];
   const json = response.headers.get("content-type")?.includes("application/json") ? await response.json() : null;
-  return { status: response.status, data: json?.data, response };
+  return { status: response.status, data: json?.data, code: json?.error?.code, response };
 }
 
 /** @param {string} username 必填，随机测试账号。 @param {string} password 必填，随机测试密码。 @returns {Promise<object>} 真实登录的内存会话；不输出凭据。 */
@@ -93,6 +93,60 @@ async function login(username, password) {
   assert(Number.isFinite(Date.parse(client.sessionExpiresAt)) && Date.parse(client.sessionExpiresAt) > Date.now(), "登录返回有效会话到期时间");
   assert.match(result.response.headers.get("set-cookie"), /HttpOnly/i);
   return client;
+}
+
+/**
+ * 等待 Parse 已发起的异步连接池关闭完成，再回收本次测试创建的临时数据库。
+ * @param {string} directory 必填，本进程创建并启动的临时 pgdata 绝对路径。
+ * @returns {Promise<Error|undefined>} 正常排空后停止服务，返回 undefined。超时仅对本次集群执行快速清理，仍把超时报告为失败。
+ */
+async function stopCluster(directory) {
+  try {
+    await run(pgTool("pg_ctl"), ["-D", directory, "-m", "smart", "-w", "-t", "20", "stop"], "排空连接并停止临时数据库");
+  } catch (error) {
+    await run(pgTool("pg_ctl"), ["-D", directory, "-m", "fast", "-w", "-t", "20", "stop"], "清理排空超时的临时数据库");
+    return error;
+  }
+}
+
+/**
+ * 用本轮临时库的行锁控制授权读取和写入的顺序，验证导入不会沿用已经过期的 ACL。
+ * @param {object} admin 本轮隔离企业管理员会话，含 Cookie 和 CSRF，不写日志。
+ * @returns {Promise<void>} 仅为本轮合成文档推进权限版本，断言失败也释放锁和连接。
+ */
+async function verifyImportLock(admin) {
+  const created = await api(admin, "/api/collab/documents", { method: "POST", body: { name: "授权变更回归", accessMode: "members" } });
+  assert.equal(created.status, 201);
+  const target = `/api/collab/documents/${created.data.id}`;
+  const client = new (require("pg").Client)({ connectionString: process.env.DATABASE_URI });
+  await client.connect();
+  let pending;
+  try {
+    await client.query("BEGIN");
+    await client.query("UPDATE collab.documents SET access_version = access_version + 1 WHERE id = $1", [created.data.id]);
+    const form = new FormData();
+    form.append("file", new Blob(["列名\n测试"], { type: "text/csv" }), "access.csv");
+    pending = api(admin, `${target}/import`, { method: "POST", form });
+    let waiting = false;
+    for (let i = 0; i < 100 && !waiting; i++) {
+      const lock = await client.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))");
+      waiting = lock.rowCount > 0;
+      if (!waiting) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(waiting, "文件导入必须到达行锁");
+    await client.query("COMMIT");
+    const rejected = await pending;
+    assert.equal(rejected.status, 409);
+    assert.equal(rejected.code, "COLLAB_ACCESS_VERSION_CONFLICT");
+    const after = await api(admin, target);
+    assert.equal(after.data.currentVersionId, created.data.currentVersionId);
+    assert.equal(after.data.currentRevision, created.data.currentRevision);
+    assert.equal(after.data.accessVersion, created.data.accessVersion + 1);
+    console.log("PASS 真实行锁下拒绝授权过期的协同导入，无版本写入");
+  } finally {
+    await client.end();
+    await pending;
+  }
 }
 
 /** @returns {Promise<void>} 执行持久化、安全边界及真实 SPA 验证，finally 回收全部测试服务和临时集群。 */
@@ -199,16 +253,20 @@ async function main() {
     console.log("PASS 文件白名单、真实上传下载、跨租户拒绝及删除持久化");
 
     if (process.env.ADMIN_TEST_FULL_DOMAIN === "1" || process.env.ADMIN_TEST_COLLAB === "1") {
+      await verifyImportLock(admin);
       const collabResult = await run(process.execPath, ["scripts/collab-three-cycle-test.js"], "隔离协同三轮回归");
       assert.match(collabResult, /COLLAB_THREE_CYCLE_PASS/);
       console.log(collabResult.match(/COLLAB_THREE_CYCLE_PASS[^\r\n]*/)[0]);
     }
-    if (process.env.ADMIN_TEST_FULL_DOMAIN === "1" || process.env.ADMIN_TEST_CAMERA === "1") {
-      process.env.CAMERA_TEST_BROWSER = "0";
-      process.env.CAMERA_TEST_MEDIAMTX = path.join(temporary, "not-installed.exe");
-      const cameraResult = await run(process.execPath, ["scripts/camera-test.js"], "隔离摄像头接口回归");
-      assert.match(cameraResult, /摄像头回归通过/);
-      console.log(cameraResult.match(/摄像头回归通过[^\r\n]*/)[0]);
+    // 默认仅跑工作区。选择媒体后要求整条真实链路完成，绝不把可选依赖缺失算作成功。
+    const requireMedia = process.env.ADMIN_TEST_CAMERA_MEDIA === "1" || process.env.CAMERA_TEST_BROWSER === "1";
+    if (requireMedia || process.env.ADMIN_TEST_FULL_DOMAIN === "1" || process.env.ADMIN_TEST_CAMERA === "1") {
+      process.env.CAMERA_TEST_BROWSER = requireMedia ? "1" : "0";
+      process.env.CAMERA_TEST_API_ONLY = requireMedia ? "0" : "1";
+      const cameraResult = await run(process.execPath, ["scripts/camera-test.js"], requireMedia ? "隔离摄像头媒体与浏览器回归" : "隔离摄像头 API/工作区回归");
+      assert.doesNotMatch(cameraResult, /^SKIP/m);
+      assert.match(cameraResult, requireMedia ? /摄像头回归通过：\d+ 组（合成媒体与浏览器）/ : /摄像头回归通过：\d+ 组（仅 API 与工作区）/);
+      console.log(cameraResult.split(/\r?\n/).filter((line) => /^(PASS |摄像头回归通过)/.test(line)).join("\n"));
     }
 
     const frontend = express();
@@ -307,10 +365,11 @@ async function main() {
         await parseServer.handleShutdown();
       }
     } finally {
-      if (clusterStarted) await run(pgTool("pg_ctl"), ["-D", path.join(temporary, "pgdata"), "-m", "fast", "-w", "stop"], "停止临时数据库");
+      const shutdownError = clusterStarted && await stopCluster(path.join(temporary, "pgdata"));
       const resolved = path.resolve(temporary);
       if (!resolved.startsWith(`${path.resolve(os.tmpdir())}${path.sep}shumian-integration-`)) throw new Error("拒绝清理非隔离目录");
       await fs.rm(resolved, { recursive: true, force: true });
+      if (shutdownError) throw shutdownError;
     }
   }
 }

@@ -52,7 +52,7 @@ flowchart TD
 
 | 服务 | 默认地址 | 用途 |
 | --- | --- | --- |
-| 前端开发服务器 | `http://localhost:4200`、`http://<局域网IP>:4200` | Vue 管理端；开发服务器监听所有网络接口，局域网设备可使用运行主机的局域网 IP 访问。 |
+| 前端开发服务器 | `http://localhost:4200`、`http://<局域网IP>:4200` | Vue 管理端；Vite 默认仅监听 localhost。需要在可信局域网联调时用 `npm run serve -- --host <本机私网IP>` 显式绑定该地址。 |
 | 后端 BFF | `http://localhost:3000` | 浏览器访问的 API。 |
 | 健康检查 | `http://localhost:3000/healthz` | 返回服务状态与请求 ID。 |
 | 内部 Parse Server | `http://127.0.0.1:1337/parse` | 仅后端内部使用，禁止公网暴露。 |
@@ -553,3 +553,9 @@ npm run test:collab-browser
 ```
 
 操作列、编辑器连接状态和中文分页的回归通过后端 `npm run test:collab-browser` 执行，需先部署 ONLYOFFICE 并配置浏览器测试入口。
+
+## 2026-12-26 配套版本验收
+
+在相邻目录构建 `vue_admin` 0.2.0，使用 Node 20.19+（20.x）或 22.12+，执行 `npm ci`、`npm run build`、`npm run test:toolchain`。`/config.js` 在入口脚本前加载。保留 `dist/app.js` 和同源 `/api` 转发。开发代理目标仅供 Vite 使用，切勿把服务端配置复制到 public。
+
+`admin_server` 1.1.0 使用非 root 临时 PostgreSQL，媒体测试仅允许隔离测试机的私网地址。`ADMIN_TEST_FULL_DOMAIN=1` 组合协同与摄像头 API。真实解码须再指定 `ADMIN_TEST_CAMERA_MEDIA=1`。详见[分层验收](CAMERA_WORKSPACE_GUIDE.md)。协同工作簿导入遇到 409 时刷新文档状态与授权，确认仍允许写入后再操作。

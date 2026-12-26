@@ -343,12 +343,9 @@ async function getDocumentAccess(auth, document, options = {}) {
       (auth.isAdmin || isOwner || member || document.access_mode === "company_public")
   );
   const role = auth.isAdmin ? "admin" : isOwner ? "owner" : member?.role || (canRead ? "viewer" : null);
-  const canEdit = Boolean(
-    pagePermissions.actions.has("edit") &&
-      canRead &&
-      document.status === "active" &&
-      (auth.isAdmin || isOwner || member?.role === "editor")
-  );
+  // 先验证页面、身份、组织与成员权限，只有原本能编辑的人才能得到归档冲突提示。
+  const hasEditGrant = Boolean(pagePermissions.actions.has("edit") && canRead && (auth.isAdmin || isOwner || member?.role === "editor"));
+  const canEdit = hasEditGrant && document.status === "active";
   const canComment = Boolean(
     pagePermissions.actions.has("edit") &&
       canRead &&
@@ -371,6 +368,9 @@ async function getDocumentAccess(auth, document, options = {}) {
 
   const result = { document, role, canRead, canEdit, canComment, canShare, canExport, canHistory, member: member || null };
   if (!canRead) throw collabError(403, "COLLAB_ACCESS_DENIED", "没有访问此文档的权限");
+  if (pageAction === "import" && options.require === "edit" && hasEditGrant && document.status === "archived") {
+    throw collabError(409, "COLLAB_DOCUMENT_ARCHIVED", "文档当前不可导入");
+  }
   if (options.require === "edit" && !canEdit) throw collabError(403, "COLLAB_EDIT_DENIED", "没有编辑此文档的权限");
   if (options.require === "share" && !canShare) throw collabError(403, "COLLAB_SHARE_DENIED", "只有文档创建者可以管理分享权限");
   if (options.require === "export" && !canExport) throw collabError(403, "COLLAB_EXPORT_DENIED", "当前文档不允许导出或下载");

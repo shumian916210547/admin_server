@@ -67,3 +67,9 @@ npm run test:integration
 前后端生产依赖审计均为 0 漏洞。未使用 `npm audit fix --force` 降级 Parse Server。`@graphql-tools/utils` 更新到修复版本，并将其 promise helper 约束到兼容现有 Node.js 20 的 1.3.x；UUID 统一使用保留 CommonJS 接口的 11.1.1。已验证 Parse Server 模块加载、GraphQL Schema/查询、Google 依赖实际 UUID 调用和真实 PostgreSQL 持久化。
 
 持久化与领域回归使用新建临时集群、随机账号和隔离存储，没有修改既有数据库、账号或生产配置；Schema 创建和迁移只发生于临时库。内存浏览器回归另外覆盖请求乱序及异常输入。真实 IPC 硬件、RTSP/HLS 解码和已部署 ONLYOFFICE 在线编辑未在本轮重新验收；协同按未配置 Office 的降级路径验证。结果覆盖已列明的缺陷和回归范围，不能证明任何系统绝对不存在其他缺陷。
+
+## 2026-12-26 领域回归补充
+
+复现了归档早于导入授权读取时的非预期 403。现在对具备编辑权的导入者，无论归档先于授权读取还是先于行锁，都返回 409 `COLLAB_DOCUMENT_ARCHIVED`。保留无权用户的 403 和删除文档的 404。三轮回归检查成功时版本仅推进一次，冲突时当前版本与修订号均不变化。
+
+在隔离库使用独立事务持有文档行锁，确认真实 BFF 导入进入等待，再提交权限版本变更，断言 409 `COLLAB_ACCESS_VERSION_CONFLICT` 且未推进版本。锁内复核复用现有 SELECT，无额外网络往返。临时库优先使用 smart 停机，等待 Parse 连接退出。超时清理后仍报告失败。测试用 API/工作区和合成媒体分层记录在[摄像头报告](CAMERA_WORKSPACE_TEST_REPORT.md)。

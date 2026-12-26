@@ -88,3 +88,22 @@ npm run test:camera
 ```
 
 自动回归使用隔离Company和模拟摄像头源，不扫描现场网络或使用真实账号。浏览器模式将生产构建与测试BFF放在同一临时源，全部请求真实经过HTTP与权限中间件，不拦截API。额外覆盖组织表单、成员授权、逐一切换1–16分屏、16个独立通道同时HLS解码且播放时间持续前进、个人视图、全屏、窄屏、整页刷新与启动中离页释放。仍需用实际型号、分辨率及设备数量完成现场容量与兼容性验收。
+
+### 隔离数据库验收（1.1.0 / 0.2.0）
+
+先在同级 `vue_admin` 执行 `npm ci && npm run build`。在 `admin_server` 执行 `npm ci`，确保当前用户不是 root，可用 `initdb`、`pg_ctl`、`createdb` 和 Playwright Chromium，私网网卡可枚举且可绑定。数据库与账号由集成脚本临时创建。下面示例使用 POSIX 环境变量，工具路径按测试机调整。
+
+```sh
+export ADMIN_TEST_PG_BIN=/usr/lib/postgresql/17/bin
+export ADMIN_UI_BROWSER_EXECUTABLE=/usr/bin/chromium
+ADMIN_TEST_CAMERA=1 npm run test:integration
+CAMERA_TEST_MEDIAMTX=/opt/mediamtx ADMIN_TEST_CAMERA_MEDIA=1 npm run test:integration
+```
+
+| 验收层次 | 通过条件 |
+| --- | --- |
+| API 与工作区 | 首条命令显示“仅 API 与工作区”，包含两租户、权限、组织、录像 Range 与视图检查。`ADMIN_TEST_FULL_DOMAIN=1` 可同时跑协同，单独使用不包含媒体。 |
+| 合成媒体与浏览器 | 第二条命令需可执行的 MediaMTX 和支持 libx264 的 FFmpeg，确认“合成媒体与浏览器”、MP4 解码、16 个合成通道的播放时间推进和离页回收。缺工具、跳过或任何断言失败都不能通过。可与 `ADMIN_TEST_FULL_DOMAIN=1` 组合。 |
+| 实体与容量 | 另行在获准现场登记型号、码率、分辨率、录像来源、断线恢复、持续运行时间及 CPU/网络/磁盘峰值。本次没有现场验收。 |
+
+合成 RTSP 源只允许测试机私网 /32 读写 mock 路径，截图跟随临时目录清理。枚举或绑定被拒时应更换隔离运行环境，不得放宽产品 CIDR 或使用真实设备。

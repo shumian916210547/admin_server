@@ -7,11 +7,11 @@ const path = require("path");
  * 在隔离视频企业内执行真实界面 CRUD、所有分屏数量、16路同时解码、个人视图与离页回收回归。
  * @param {object} context 必填，隔离管理员/组织/设备和模拟媒体端口。
  * @param {import("playwright").Page} page 必填，访问真实同源生产前端/隔离 BFF 且已登录管理员的 Edge 页面；不拦截接口。
- * @param {object} helpers 必填，camera、workspace、media、spawn、config、children、pass、delay 测试工具。
+ * @param {object} helpers 必填，camera、workspace、media、spawn、config、children、pass、delay 测试工具及 temporary 临时截图目录。
  * @returns {Promise<void>} 验证真实 UI 和视频后停止测试画面；失败由主脚本统一清理全部隔离资源。
  */
 async function workspaceBrowserChecks(context, page, helpers) {
-  const { camera, workspace, media, spawn, config, children, pass, delay } = helpers;
+  const { camera, workspace, media, spawn, config, children, pass, delay, temporary } = helpers;
   const frontend = new URL(page.url()).origin;
   await page.setViewportSize({ width: 1440, height: 1000 });
   // 通过真实表单新增、编辑、删除一个空组织，验证类型/上级选择与中文确认流程。
@@ -51,7 +51,7 @@ async function workspaceBrowserChecks(context, page, helpers) {
     assert.equal(await page.locator(".video-center__slot").count(), count);
   }
   pass("真实浏览器逐一切换1至16分屏，画面槽位数与布局选择一致");
-  if (!context.media) { process.stdout.write("SKIP 十六路真实视频：未安装本机测试媒体源\n"); return; }
+  assert.ok(context.media, "十六路验收需要本机测试媒体源");
 
   const publisher = spawn(config.camera.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=8", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-g", "16", "-t", "300", "-f", "rtsp", "-rtsp_transport", "tcp", `rtsp://${context.input.host}:${context.media.port}/mock`], { windowsHide: true, stdio: "ignore" });
   children.push(publisher);
@@ -76,7 +76,7 @@ async function workspaceBrowserChecks(context, page, helpers) {
   const sessions = await media.activePreviewCount(context.admin.auth);
   assert.equal(sessions, 16);
   pass("16个不同设备通道同时经过真实RTSP/FFmpeg/HLS，并在浏览器全部解码");
-  await page.screenshot({ path: path.resolve("../docs/camera-video-center-desktop.png"), fullPage: true });
+  await page.screenshot({ path: path.join(temporary, "camera-video-center-desktop.png"), fullPage: true });
 
   await page.getByRole("button", { name: "保存视图", exact: true }).click();
   await page.locator(".el-message-box__input input").fill("十六屏值守");
@@ -93,7 +93,7 @@ async function workspaceBrowserChecks(context, page, helpers) {
   await page.locator(".video-center").getByRole("button", { name: "退出全屏", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2));
-  await page.screenshot({ path: path.resolve("../docs/camera-video-center-mobile.png"), fullPage: true });
+  await page.screenshot({ path: path.join(temporary, "camera-video-center-mobile.png"), fullPage: true });
   // 整页刷新也必须释放已播放的16路，随后从服务端恢复个人视图，再验证启动中离页取消。
   await page.goto(`${frontend}/camera/video`);
   await page.getByRole("heading", { name: "视频中心", exact: true }).waitFor();

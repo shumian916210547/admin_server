@@ -658,6 +658,22 @@ async function runConcurrencyCycle(context) {
   pass("C3-BB 并发导入与归档只产生安全成功/冲突结果");
   const archivedLifecycle = dataOf(await expectStatus(admin.request(`/api/collab/documents/${lifecycleDocument.id}`), 200, "C3-BB 验证归档竞态最终状态"));
   assert.equal(archivedLifecycle.status, "archived");
+  const committed = importArchive[0].status === 200;
+  assert.equal(archivedLifecycle.currentRevision, lifecycleDocument.currentRevision + Number(committed));
+  if (committed) {
+    assert.equal(archivedLifecycle.currentVersionId, dataOf(importArchive[0]).currentVersionId);
+    assert.notEqual(archivedLifecycle.currentVersionId, lifecycleDocument.currentVersionId);
+  } else {
+    assert.equal(importArchive[0].body?.error?.code, "COLLAB_DOCUMENT_ARCHIVED");
+    assert.equal(archivedLifecycle.currentVersionId, lifecycleDocument.currentVersionId);
+  }
+  // 单独覆盖归档已在权限读取前提交的顺序，不能依赖调度恰好命中。
+  expectError(await editor.request(`/api/collab/documents/${lifecycleDocument.id}/import`, {
+    method: "POST", form: fileForm(lifecycleExport.bytes, "archived.xlsx", collabStorage.XLSX_MIME_TYPE),
+  }), 409, "COLLAB_DOCUMENT_ARCHIVED", "C3-BB 已归档文档导入对授权编辑者返回一致状态冲突");
+  const unchanged = dataOf(await expectStatus(admin.request(`/api/collab/documents/${lifecycleDocument.id}`), 200, "C3-BB 拒绝归档写入后核对版本"));
+  assert.equal(unchanged.currentVersionId, archivedLifecycle.currentVersionId);
+  assert.equal(unchanged.currentRevision, archivedLifecycle.currentRevision);
   expectError(await admin.request(`/api/collab/documents/${lifecycleDocument.id}/export`), 403, "COLLAB_EXPORT_DENIED", "C3-BB 归档竞态最终禁止导出");
   await expectStatus(admin.request(`/api/collab/documents/${lifecycleDocument.id}`, { method: "PATCH", body: { status: "active" } }), 200, "C3-BB 恢复生命周期文档 active");
 

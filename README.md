@@ -153,7 +153,7 @@ admin_server/
 
 ## 质量与安全检查
 
-真实跨仓回归：先在相邻 `../vue_admin` 运行 `npm ci` 与 `npm run build`，然后在后端运行 `npm run test:integration`。需要非 root 本地 PostgreSQL 工具（`initdb`、`pg_ctl`、`createdb`；不在 PATH 时指定 `ADMIN_TEST_PG_BIN`）及 Playwright Chromium（`npx playwright install chromium`，或用 `ADMIN_UI_BROWSER_EXECUTABLE` 指定已安装的 Chromium）。测试只使用临时回环数据库和随机合成数据，验证真实认证、租户隔离、Schema/文件、就绪状态不可用和重试恢复以及浏览器页面加载，结束时清理；不使用生产实例。可设置 `ADMIN_TEST_COLLAB=1` 单独追加协同三轮测试、`ADMIN_TEST_CAMERA=1` 追加摄像头隔离测试；`ADMIN_TEST_FULL_DOMAIN=1` 仍执行两者。摄像头测试需可枚举且绑定的私有 IPv4 网卡。
+真实跨仓回归：先在相邻 `../vue_admin` 运行 `npm ci` 与 `npm run build`，然后在后端运行 `npm run test:integration`。需要非 root 本地 PostgreSQL 工具（`initdb`、`pg_ctl`、`createdb`；不在 PATH 时指定 `ADMIN_TEST_PG_BIN`）及 Playwright Chromium（`npx playwright install chromium`，或用 `ADMIN_UI_BROWSER_EXECUTABLE` 指定已安装的 Chromium）。测试只使用临时回环数据库和随机合成数据，验证真实认证、租户隔离、Schema/文件、就绪状态不可用和重试恢复以及浏览器页面加载，结束时清理；不使用生产实例。可设置 `ADMIN_TEST_COLLAB=1` 单独追加协同三轮测试、`ADMIN_TEST_CAMERA=1` 追加摄像头隔离测试；`ADMIN_TEST_FULL_DOMAIN=1` 仍执行两者。摄像头测试需可枚举且绑定的私有 IPv4 网卡。仅设置上述开关会运行摄像头 API 与工作区。设置 `ADMIN_TEST_CAMERA_MEDIA=1` 并提供 `CAMERA_TEST_MEDIAMTX` 才要求 FFmpeg 合成源、HLS/MP4 和 16 路 Chromium 解码，工具缺失将失败。见[隔离验收](docs/CAMERA_WORKSPACE_GUIDE.md)。
 
 ```powershell
 npm run check
