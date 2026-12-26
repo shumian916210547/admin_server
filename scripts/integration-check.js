@@ -149,6 +149,83 @@ async function verifyImportLock(admin) {
   }
 }
 
+/**
+ * 验证本人设备边界和真实个人中心操作。只在本轮隔离租户中注册账号。
+ * @param {import("playwright").Page} page 必填，已在浏览器登录的测试管理员。
+ * @param {object} foreign 必填，另一企业测试用户的会话。
+ * @param {object} tenant 必填，另一企业的临时 Company，用于创建同租户普通成员。
+ * @returns {Promise<void>} 校验成功后保留浏览器登录，其他临时数据随本轮集群销毁，失败抛出断言。
+ */
+async function verifyPersonalSessions(page, foreign, tenant) {
+  const endpoint = "/api/account/sessions";
+  const memberName = `member-${crypto.randomUUID()}`;
+  const memberPassword = crypto.randomBytes(24).toString("hex");
+  const account = await new (require("parse/node").User)().signUp({
+    username: memberName, password: memberPassword, company: tenant,
+  }, { useMasterKey: true });
+  const member = await login(memberName, memberPassword);
+  const second = await login(memberName, memberPassword);
+  const third = await login(memberName, memberPassword);
+  const own = await api(member, `${endpoint}?companyId=ignored&userId=ignored`);
+  assert.equal(own.status, 200);
+  assert.equal(own.data.sessions.length, 3);
+  const [current, a, b] = own.data.sessions;
+  assert.ok(current.current && !a.current && !b.current);
+  assert.deepEqual(Object.keys(current).sort(), ["current", "deviceInfo", "expiresAt", "lastSeenAt", "objectId", "onlineAt"]);
+  assert.equal((await api(member, "/api/online-members")).status, 403);
+  assert.equal((await api({}, endpoint)).status, 401);
+  const strangerId = (await api(foreign, endpoint)).data.sessions[0].objectId;
+  const otherTenant = await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
+  const foreignId = (await api(otherTenant, endpoint)).data.sessions[0].objectId;
+  /** @param {string[]} objectIds 目标记录。 @param {boolean} [csrf] 仅负例关闭令牌。 @returns {Promise<object>} 普通成员的 HTTP 撤销响应，模拟真实客户端。 */
+  const revoke = (objectIds, csrf = true) => api(member, `${endpoint}/revoke`, { method: "POST", csrf, body: { objectIds } });
+  assert.equal((await revoke([a.objectId], false)).status, 403);
+  for (const ids of [[], [a.objectId, a.objectId], [null], Array.from({ length: 51 }, (_, i) => String(i))]) {
+    assert.equal((await revoke(ids)).status, 400);
+  }
+  for (const id of [strangerId, foreignId, current.objectId]) {
+    assert.equal((await revoke([a.objectId, id])).status, 404);
+  }
+  assert.equal((await api(member, endpoint)).data.sessions.length, 3);
+  const result = await revoke([a.objectId, b.objectId]);
+  assert.equal(result.data.revokedCount, 2);
+  assert.equal((await revoke([a.objectId])).status, 404);
+  for (const device of [second, third]) assert.equal((await api(device, "/api/auth/session")).status, 401);
+  assert.equal((await api(foreign, endpoint)).status, 200);
+  assert.equal((await api(member, endpoint)).data.sessions.length, 1);
+  const originalTenant = (await api(otherTenant, "/api/auth/session")).data.company.objectId;
+  assert.ok(originalTenant);
+  const newCompany = await new (require("parse/node").Query)("Company").get(originalTenant, { useMasterKey: true });
+  await account.save({ company: newCompany }, { useMasterKey: true });
+  assert.equal((await api(member, "/api/auth/session")).status, 401);
+  console.log("PASS 普通成员自助设备隔离、会话脱敏、CSRF、混合越权整批拒绝、批量撤销与换租户失效");
+
+  await page.goto(`${process.env.PUBLIC_ORIGIN}/personalCenter`);
+  await page.getByRole("tab", { name: "登录设备" }).click();
+  const panel = page.getByRole("region", { name: "我的登录设备" });
+  await panel.getByText("当前登录", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+  const single = panel.getByRole("button", { name: "退出此登录", exact: true });
+  await single.click();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal((await api(otherTenant, endpoint)).status, 200);
+  await single.click();
+  await page.getByRole("button", { name: "确认退出", exact: true }).click();
+  await panel.getByText("没有其他有效登录").waitFor();
+  assert.equal((await api(otherTenant, endpoint)).status, 401);
+  const extra = await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
+  const another = await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
+  await panel.getByRole("button", { name: "刷新设备" }).click();
+  await panel.getByRole("button", { name: "退出列表中的其他登录（2）" }).click();
+  await page.getByRole("button", { name: "确认退出", exact: true }).click();
+  await panel.getByText("没有其他有效登录").waitFor();
+  assert.equal((await api(extra, endpoint)).status, 401);
+  assert.equal((await api(another, endpoint)).status, 401);
+  assert.equal((await page.request.get(`${process.env.PUBLIC_ORIGIN}/api/auth/session`)).status(), 200);
+  console.log("PASS 390px 个人中心真实取消、单条退出、刷新和批量退出，当前会话保持有效");
+}
+
 /** @returns {Promise<void>} 执行持久化、安全边界及真实 SPA 验证，finally 回收全部测试服务和临时集群。 */
 async function main() {
   const dist = path.resolve(root, "../vue_admin/dist");
@@ -352,6 +429,10 @@ async function main() {
     assert.equal((await api({ cookie: originalCookie }, "/api/auth/session")).status, 401);
     assert.equal((await page.request.get(`${process.env.PUBLIC_ORIGIN}/api/auth/session`)).status(), 200);
     console.log("PASS 真实退出撤销会话，后续请求被拒绝");
+    if (process.env.ADMIN_TEST_ACCOUNT === "1") {
+      await verifyPersonalSessions(page, other, company);
+      assert.deepEqual(errors, []);
+    }
   } finally {
     try {
       await browser?.close();

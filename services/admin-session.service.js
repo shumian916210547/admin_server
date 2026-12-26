@@ -90,20 +90,20 @@ function describeDevice(userAgent) {
   const type = /mobile|android|iphone|ipad/i.test(value) ? "移动端" : "桌面端";
   const operatingSystem = /Windows/i.test(value)
     ? "Windows"
-    : /Mac OS X/i.test(value)
+    : /Mac OS X/i.test(value) && !/iPhone|iPad|iPod/i.test(value)
       ? "macOS"
       : /Android/i.test(value)
         ? "Android"
-        : /iPhone|iPad/i.test(value)
+        : /iPhone|iPad|iPod/i.test(value)
           ? "iOS"
           : /Linux/i.test(value)
             ? "Linux"
             : "未知系统";
-  const browser = /Edg\//i.test(value)
+  const browser = /Edg(?:A|iOS)?\//i.test(value)
     ? "Edge"
-    : /Chrome\//i.test(value)
+    : /(?:Chrome|CriOS)\//i.test(value)
       ? "Chrome"
-      : /Firefox\//i.test(value)
+      : /(?:Firefox|FxiOS)\//i.test(value)
         ? "Firefox"
         : /Safari\//i.test(value)
           ? "Safari"
@@ -194,7 +194,7 @@ async function validateAndTouchAdminSession(session, auth, req) {
   }
 
   const expiresAt = record.get("expiresAt");
-  if (record.get("revokedAt") || (expiresAt instanceof Date && expiresAt.getTime() <= Date.now())) {
+  if (pointerId(record.get("company")) !== auth.companyId || record.get("revokedAt") || (expiresAt instanceof Date && expiresAt.getTime() <= Date.now())) {
     throw unauthorized("Your session has been revoked");
   }
   const now = new Date();
@@ -312,8 +312,84 @@ async function freezeOnlineMember(auth, userId, durationMinutes) {
   return { userId: user.id, frozenUntil: frozenUntil.toISOString() };
 }
 
+/** 单次最多展示和撤销 50 条已确认的其他会话，避免无界查询和写入。 */
+const DEVICE_PAGE_SIZE = 50;
+
+/**
+ * 限定当前用户在当前租户的有效会话，尚未执行查询。
+ * @param {{userId:string,companyId:string,sessionId:string}} auth 必填，已验证的认证上下文。
+ * @returns {Parse.Query} 使用服务端范围构造的查询，不接收客户端身份，无写入。
+ */
+function personalSessionQuery(auth) {
+  const query = new Parse.Query(ADMIN_SESSION_CLASS);
+  query.equalTo("company", pointer("Company", auth.companyId));
+  query.equalTo("user", pointer("_User", auth.userId));
+  query.doesNotExist("revokedAt");
+  query.greaterThan("expiresAt", new Date());
+  return query;
+}
+
+/**
+ * 读取本设备和最近使用的其他设备，禁止返回原始 UA、JWT、CSRF、内部 sessionId 和租户指针。
+ * @param {{userId:string,companyId:string,sessionId:string}} auth 必填，authenticate 提供的上下文。
+ * @returns {Promise<{sessions:object[],hasMore:boolean}>} 当前会话置顶，其余按最近活动倒序。当前会话失效时返回 401。
+ */
+async function listPersonalSessions(auth) {
+  const currentQuery = personalSessionQuery(auth);
+  currentQuery.equalTo("sessionId", auth.sessionId);
+  const others = personalSessionQuery(auth);
+  others.notEqualTo("sessionId", auth.sessionId);
+  others.descending("lastSeenAt");
+  others.addDescending("objectId");
+  others.limit(DEVICE_PAGE_SIZE + 1);
+  const [current, records] = await Promise.all([currentQuery.first(master), others.find(master)]);
+  if (!current) throw unauthorized();
+  return {
+    hasMore: records.length > DEVICE_PAGE_SIZE,
+    sessions: [current, ...records.slice(0, DEVICE_PAGE_SIZE)].map((record) => ({
+      objectId: record.id,
+      current: record.get("sessionId") === auth.sessionId,
+      deviceInfo: record.get("deviceInfo") || "未知设备",
+      onlineAt: record.createdAt.toISOString(),
+      lastSeenAt: record.get("lastSeenAt")?.toISOString() || null,
+      expiresAt: record.get("expiresAt").toISOString(),
+    })),
+  };
+}
+
+/**
+ * 只撤销用户已明确确认的其他设备会话。撤销标记保留，避免旧 Cookie 被重新登记。
+ * @param {{userId:string,companyId:string,sessionId:string}} auth 必填，已认证且通过 CSRF 的本人上下文。
+ * @param {unknown} objectIds 必填，1 至 50 个互异的 AdminSession 记录 ID，禁止传入当前会话。
+ * @returns {Promise<{revokedCount:number}>} 全部写入后返回数量。非法输入 400，目标越界或状态改变统一 404。
+ * 存储失败时不报告成功，客户端应重查实际状态。未选中的会话不受影响。
+ */
+async function revokePersonalSessions(auth, objectIds) {
+  if (!Array.isArray(objectIds) || !objectIds.length || objectIds.length > DEVICE_PAGE_SIZE ||
+      objectIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) ||
+      new Set(objectIds).size !== objectIds.length) {
+    throw badRequest("请选择有效且不重复的登录设备");
+  }
+  const query = personalSessionQuery(auth);
+  query.notEqualTo("sessionId", auth.sessionId);
+  query.containedIn("objectId", objectIds);
+  query.limit(objectIds.length);
+  const records = await query.find(master);
+  if (records.length !== objectIds.length) throw notFound("设备会话不可用，请刷新列表");
+  const now = new Date();
+  for (const record of records) {
+    record.set("revokedAt", now);
+    record.set("revokedReason", "本人退出其他设备");
+  }
+  await Parse.Object.saveAll(records, master);
+  return { revokedCount: records.length };
+}
+
 module.exports = {
+  listPersonalSessions,
+  revokePersonalSessions,
   ADMIN_SESSION_CLASS,
+  describeDevice,
   ensureAdminSessionInfrastructure,
   registerAdminSession,
   validateAndTouchAdminSession,

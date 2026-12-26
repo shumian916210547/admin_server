@@ -559,3 +559,11 @@ npm run test:collab-browser
 在相邻目录构建 `vue_admin` 0.2.0，使用 Node 20.19+（20.x）或 22.12+，执行 `npm ci`、`npm run build`、`npm run test:toolchain`。`/config.js` 在入口脚本前加载。保留 `dist/app.js` 和同源 `/api` 转发。开发代理目标仅供 Vite 使用，切勿把服务端配置复制到 public。
 
 `admin_server` 1.1.0 使用非 root 临时 PostgreSQL，媒体测试仅允许隔离测试机的私网地址。`ADMIN_TEST_FULL_DOMAIN=1` 组合协同与摄像头 API。真实解码须再指定 `ADMIN_TEST_CAMERA_MEDIA=1`。详见[分层验收](CAMERA_WORKSPACE_GUIDE.md)。协同工作簿导入遇到 409 时刷新文档状态与授权，确认仍允许写入后再操作。
+
+## 个人登录设备管理（1.2.0）
+
+打开“个人中心 → 登录设备”，按设备和登录时间辨认会话。可退出一条或列表中的其他登录，不会退出确认后新建的会话。撤销从下次请求起生效，写入异常时请刷新核对每一项。
+
+登录后调用 `GET /api/account/sessions` 查看本人当前会话和最近 50 次其他有效登录。只返回设备摘要、记录 ID 和活动时间。`POST /api/account/sessions/revoke` 需 CSRF，提交已确认的 `objectIds`（1–50 个互异记录 ID）。当前会话、非本人、已失效或跨企业目标均在写入前整批拒绝。客户端不能指定身份。用户更换企业后，旧企业签发且已登记的登录会被拒绝。
+
+在后端单独执行 `ADMIN_TEST_ACCOUNT=1 npm run test:integration`，检查普通成员权限、换租户、无 CSRF、跨企业、批量撤销、390px 取消和确认。领域回归另开临时集群执行，避免叠加登录尝试触发限流。
