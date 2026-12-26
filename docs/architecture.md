@@ -15,6 +15,8 @@ flowchart LR
 
 浏览器不再访问 `/parse`、Parse Dashboard 或数据库；`PARSE_MASTER_KEY`、数据库 URI 和 JWT 密钥只存在于服务端 `.env`。
 
+公共 BFF 的 `/healthz` 与 `/api/health` 仍为轻量存活探针；新增 `/api/readiness` 仅检查内部 Parse health 状态，超时 2 秒，合并并发探测并缓存 1 秒，不访问业务数据、跟随重定向或泄露内部 URL。数据库完整性仍由隔离集成测试等其他监控确认。
+
 ## 已消除的主要风险
 
 | 原问题 | 风险 | 当前控制措施 |
