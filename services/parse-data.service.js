@@ -462,6 +462,7 @@ async function authorizeAction(auth, className, action) {
   }
 
   const permissionQuery = new Parse.Query("AllotPermission");
+  permissionQuery.equalTo("company", pointer("Company", auth.companyId));
   permissionQuery.equalTo("role", pointer("Role", auth.roleId));
   permissionQuery.containedIn("routes", [pointer("Route", route.id)]);
   permissionQuery.limit(1_000);
@@ -474,7 +475,7 @@ async function authorizeAction(auth, className, action) {
     const pagePermissions = Array.isArray(routePermissions?.[route.id])
       ? routePermissions[route.id]
       : permission.get("permissions") || [];
-    return pagePermissions.includes(requiredPermission);
+    return Array.isArray(pagePermissions) && pagePermissions.includes(requiredPermission);
   });
   if (!allowed) {
     throw forbidden();

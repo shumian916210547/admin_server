@@ -269,6 +269,7 @@ async function listTenantRecords(className, companyId, include = []) {
     const query = new Parse.Query(className);
     query.equalTo("company", pointer("Company", companyId));
     if (include.length) query.include(include);
+    query.ascending("objectId");
     query.limit(QUERY_BATCH_SIZE);
     query.skip(skip);
     const batch = await query.find(master);
@@ -358,7 +359,7 @@ function getPageButtonPermissions(route) {
  * 从 Module 与 Route 记录生成岗位可配置的完整页面目录，并建立页面所属模块索引。
  * 系统管理页面同样是页面级权限的一部分，不能因为 systemKey 前缀而从目录中排除；最终能否访问仍由
  * Role.module、AllotPermission 以及服务端数据操作授权共同决定。
- * @param {Parse.Object[]} modules 当前 Company 的模块记录，需包含 routes 关联。
+ * @param {Parse.Object[]} modules 当前 Company 的模块记录，只需 routes 指针 ID。
  * @param {Parse.Object[]} routes 当前 Company 的 Route 记录。
  * @returns {{routeOptions: Array<{objectId: string, name: string, path: string, targetClass: string, moduleId: string | null, moduleName: string, availablePermissions: string[]}>, routeById: Map<string, Parse.Object>, moduleByRouteId: Map<string, Parse.Object>, buttonPermissionsByRouteId: Map<string, string[]>}} 页面配置所需的安全索引。
  */
@@ -408,7 +409,7 @@ function buildRouteCatalog(modules, routes) {
 /**
  * 检查当前企业的系统页面目录是否完整，供岗位管理接口决定是否触发幂等配置修复。
  * 除了检查 Route 记录，还会检查系统 Module 的 routes 关联，避免路由存在但未挂载时仍然返回不完整目录。
- * @param {Parse.Object[]} modules 当前 Company 的 Module 记录，需包含 routes 关联。
+ * @param {Parse.Object[]} modules 当前 Company 的 Module 记录，只需 routes 指针 ID。
  * @param {Parse.Object[]} routes 当前 Company 的 Route 记录。
  * @returns {boolean} 缺少基础系统 Route、首页 Route/Module 或关联不完整时返回 true。
  */
@@ -524,16 +525,24 @@ async function getPositionOverview(auth) {
   await ensurePositionInfrastructure();
   const [roles, permissions, modules, routes] = await Promise.all([
     listTenantRecords(ROLE_CLASS, auth.companyId),
-    listTenantRecords(ALLOT_PERMISSION_CLASS, auth.companyId, ["role", "routes"]),
-    listTenantRecords(MODULE_CLASS, auth.companyId, ["routes"]),
+    listTenantRecords(ALLOT_PERMISSION_CLASS, auth.companyId),
+    listTenantRecords(MODULE_CLASS, auth.companyId),
     listTenantRecords(ROUTE_CLASS, auth.companyId),
   ]);
   const catalog = buildRouteCatalog(modules, routes);
   const configuredRouteIds = new Set(catalog.routeOptions.map((route) => route.objectId));
+  // 一次分组，避免为每个岗位重复扫描整个企业的历史授权。
+  const permissionsByRole = new Map();
+  for (const record of permissions) {
+    const roleId = pointerId(record.get("role"));
+    if (!roleId) continue;
+    if (!permissionsByRole.has(roleId)) permissionsByRole.set(roleId, []);
+    permissionsByRole.get(roleId).push(record);
+  }
   return {
     positions: roles
       .filter((role) => !isSystemRole(role))
-      .map((role) => positionDto(role, permissions, configuredRouteIds, catalog.buttonPermissionsByRouteId))
+      .map((role) => positionDto(role, permissionsByRole.get(role.id) || [], configuredRouteIds, catalog.buttonPermissionsByRouteId))
       .sort((left, right) => left.name.localeCompare(right.name, "zh-CN")),
     routes: catalog.routeOptions,
     buttonPermissions: [...BUTTON_PERMISSION_CODES],
@@ -583,7 +592,7 @@ async function assertUniquePositionName(auth, name, excludedId) {
  */
 async function loadPositionRouteCatalog(auth) {
   const [modules, routes] = await Promise.all([
-    listTenantRecords(MODULE_CLASS, auth.companyId, ["routes"]),
+    listTenantRecords(MODULE_CLASS, auth.companyId),
     listTenantRecords(ROUTE_CLASS, auth.companyId),
   ]);
   const catalog = buildRouteCatalog(modules, routes);
@@ -594,6 +603,73 @@ async function loadPositionRouteCatalog(auth) {
     buttonPermissionsByRouteId: new Map(
       [...catalog.buttonPermissionsByRouteId.entries()].filter(([routeId]) => allowedRouteIds.has(routeId))
     ),
+  };
+}
+
+/**
+ * 管理员在保存前对比当前可配置的岗位页面与草稿，分页统计关联成员。本接口不修复配置、不写入。
+ * @param {{companyId:string,isAdmin?:boolean}} auth 已认证企业管理员，企业和岗位归属仅由后端判断。
+ * @param {string} positionId 必填，普通岗位 ID，不允许系统岗位。
+ * @param {{name?:string,pagePermissions:object[],page?:number}} input 编辑草稿，必须包含完整的页面选择，页码从 1 开始。
+ * @returns {Promise<object>} 返回授权差异与本企业的最小成员信息，供人工核对，不代表实际可访问的数据行数。
+ * @throws {import("../lib/http-error").HttpError} 参数无效、越权、跨企业或配置过多时返回 400、403 或 404。
+ */
+async function previewPosition(auth, positionId, input) {
+  assertSystemAdministrator(auth);
+  const normalized = normalizePositionInput(input, true);
+  if (!normalized.pagePermissions) throw badRequest("请提供完整的岗位页面权限");
+  const page = input.page ?? 1;
+  if (!Number.isInteger(page) || page < 1 || page > 10001) throw badRequest("预览页码无效");
+  const role = await getTenantPosition(auth, positionId);
+  if (normalized.name !== undefined && normalized.name !== role.get("name")) {
+    await assertUniquePositionName(auth, normalized.name, role.id);
+  }
+  const catalog = await loadPositionRouteCatalog(auth);
+  assertValidPagePermissions(normalized.pagePermissions, catalog);
+  const company = pointer("Company", auth.companyId);
+  const target = pointer(ROLE_CLASS, role.id);
+  const pageSize = 10;
+  /**
+   * 对每次计数和分页使用相同的企业与岗位限制。
+   * @returns {Parse.Query} 已限定授权范围的成员查询，不触发请求。
+   */
+  function members() {
+    return new Parse.Query(Parse.User).equalTo("company", company).equalTo("role", target);
+  }
+  const grants = new Parse.Query(ALLOT_PERMISSION_CLASS).equalTo("company", company).equalTo("role", target);
+  grants.select(["role", "routes", "positionManaged", "permissions", "routePermissions"]);
+  const [permissions, total, disabled, rows] = await Promise.all([
+    grants.ascending("objectId").limit(QUERY_BATCH_SIZE + 1).find(master),
+    members().count(master),
+    members().equalTo("isDelete", true).count(master),
+    members().select(["username", "name", "isDelete"]).ascending("username").addAscending("objectId")
+      .skip((page - 1) * pageSize).limit(pageSize).find(master),
+  ]);
+  if (permissions.length > QUERY_BATCH_SIZE) throw badRequest("岗位历史授权过多，请先整理授权记录");
+  const previous = positionDto(role, permissions, new Set(catalog.routeById.keys()), catalog.buttonPermissionsByRouteId);
+  const current = new Map(previous.pagePermissions.map((entry) => [entry.routeId, entry.permissions]));
+  const proposed = new Map(normalized.pagePermissions.map((entry) => [entry.routeId, entry.permissions]));
+  const changes = [];
+  for (const routeId of new Set([...current.keys(), ...proposed.keys()])) {
+    const before = current.get(routeId) || [];
+    const after = proposed.get(routeId) || [];
+    const added = after.filter((code) => !before.includes(code));
+    const removed = before.filter((code) => !after.includes(code));
+    if (!added.length && !removed.length && current.has(routeId) === proposed.has(routeId)) continue;
+    changes.push({
+      routeId,
+      module: catalog.moduleByRouteId.get(routeId)?.get("name") || "未分组页面",
+      name: catalog.routeById.get(routeId).get("name") || "未命名页面",
+      kind: !current.has(routeId) ? "add" : !proposed.has(routeId) ? "remove" : "update",
+      added,
+      removed,
+    });
+  }
+  return {
+    name: previous.name, proposedName: normalized.name ?? previous.name, changes, page, pageSize, total, disabled,
+    members: rows.map((user) => ({
+      objectId: user.id, username: user.get("username") || "", name: user.get("name") || "", disabled: user.get("isDelete") === true,
+    })),
   };
 }
 
@@ -739,6 +815,7 @@ module.exports = {
   BUTTON_PERMISSION_CODES,
   ensurePositionInfrastructure,
   getPositionOverview,
+  previewPosition,
   createPosition,
   updatePosition,
   deletePosition,

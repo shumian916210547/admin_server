@@ -31,6 +31,7 @@ const {
 } = require("../../services/organization.service");
 const {
   getPositionOverview,
+  previewPosition,
   createPosition,
   updatePosition,
   deletePosition,
@@ -807,6 +808,22 @@ router.post(
   asyncHandler(async (req, res) => {
     const position = await createPosition(req.auth, req.body);
     res.status(201).json({ data: position, requestId: req.requestId });
+  })
+);
+
+router.post(
+  "/positions/:positionId/preview",
+  csrfGuard,
+  /**
+   * 仅管理员可预览岗位草稿，使用 POST 避免成员和权限参数进入 URL。
+   * @param {import("express").Request} req 已认证并校验 CSRF 的请求，路径指定岗位，body 指定草稿和页码。
+   * @param {import("express").Response} res 返回当前企业的页面差异与分页成员，禁止缓存。
+   * @returns {Promise<void>} 不保存，参数、权限或服务错误交统一错误处理。
+   */
+  asyncHandler(async (req, res) => {
+    const result = await previewPosition(req.auth, req.params.positionId, req.body);
+    res.set("Cache-Control", "no-store");
+    res.json({ data: result, requestId: req.requestId });
   })
 );
 

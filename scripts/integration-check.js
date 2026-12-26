@@ -404,6 +404,119 @@ async function verifyDynamicQuery(admin, other, page) {
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
 }
 
+/**
+ * 为隔离企业建立普通岗位及 11 位成员，验证普通成员与其他企业不能预览，且页面预览不写入。
+ * @param {object} admin 隔离企业管理员会话。
+ * @param {object} foreign 另一企业管理员会话。
+ * @param {import("playwright").Page} page 已真实登录的隔离浏览器。
+ * @returns {Promise<void>} 全程使用临时数据，失败中止并由上层清理。
+ */
+async function verifyPositionPreview(admin, foreign, page) {
+  const Parse = require("parse/node");
+  const master = { useMasterKey: true };
+  const company = await new Parse.Query("Company").get((await api(admin, "/api/auth/session")).data.company.objectId, master);
+  const foreignCompany = await new Parse.Query("Company").get((await api(foreign, "/api/auth/session")).data.company.objectId, master);
+  assert.equal((await api(admin, "/api/schema", {
+    method: "POST", body: { className: "RolePreviewBusiness", fields: [{ name: "name", type: "String" }] },
+  })).status, 201);
+  const route = await new Parse.Object("Route").save({
+    company, name: "权限测试页", path: "impact", targetClass: "RolePreviewBusiness", pageComponent: "/Wrapper",
+  }, master);
+  const second = await new Parse.Object("Route").save({ company, name: "辅助页", path: "secondary", pageComponent: "/Wrapper" }, master);
+  const crossRoute = await new Parse.Object("Route").save({ company: foreignCompany, name: "异企页面", path: "other", pageComponent: "/Wrapper" }, master);
+  const current = { routeId: route.id, permissions: ["permission:query"] };
+  const created = await api(admin, "/api/positions", {
+    method: "POST", body: { name: "授权预览岗", pagePermissions: [current] },
+  });
+  assert.equal(created.status, 201);
+  const role = await new Parse.Query("Role").get(created.data.objectId, master);
+  const path = `/api/positions/${role.id}/preview`;
+  const password = crypto.randomBytes(24).toString("hex");
+  const prefix = `preview-${crypto.randomUUID()}`;
+  for (let index = 0; index < 11; index++) {
+    const sequence = String(index).padStart(2, "0");
+    await new Parse.User().signUp({
+      company, username: `${prefix}-${sequence}`, password, name: `岗位成员${sequence}`, role, isDelete: index === 10,
+    }, master);
+  }
+  const member = await login(`${prefix}-00`, password);
+  const body = { name: "新名称", pagePermissions: [
+    { routeId: route.id, permissions: ["permission:query", "permission:edit"] },
+    { routeId: second.id, permissions: ["permission:query"] },
+  ] };
+  assert.equal((await api(member, path, { method: "POST", body })).status, 403);
+  assert.equal((await api(admin, path, { method: "POST", body, csrf: false })).status, 403);
+  assert.equal((await api(foreign, path, { method: "POST", body })).status, 404);
+  for (const invalid of [{ page: 0 }, { page: "2" }, { pagePermissions: [current, current] }, {
+    pagePermissions: [{ routeId: crossRoute.id, permissions: ["permission:query"] }],
+  }]) {
+    assert.equal((await api(admin, path, { method: "POST", body: { ...body, ...invalid } })).status, 400);
+  }
+  const first = await api(admin, path, { method: "POST", body });
+  assert.equal(first.status, 200);
+  assert.equal(first.response.headers.get("cache-control"), "no-store");
+  assert.equal(first.data.total, 11);
+  assert.equal(first.data.disabled, 1);
+  assert.equal(first.data.members.length, 10);
+  assert.deepEqual(Object.keys(first.data.members[0]).sort(), ["disabled", "name", "objectId", "username"]);
+  assert.deepEqual(first.data.changes.map((item) => item.kind), ["update", "add"]);
+  assert.deepEqual(first.data.changes[0].added, ["permission:edit"]);
+  const next = await api(admin, path, { method: "POST", body: { page: 2, pagePermissions: [] } });
+  assert.equal(next.data.members.length, 1);
+  assert.equal(next.data.members[0].disabled, true);
+  assert.equal(next.data.changes[0].kind, "remove");
+  assert.deepEqual(next.data.changes[0].removed, ["permission:query"]);
+  const restricted = { className: "RolePreviewBusiness", sort: { field: "createdAt", direction: "desc" } };
+  assert.equal((await api(member, "/api/data/query", { method: "POST", body: restricted })).status, 200);
+  assert.equal((await api(member, "/api/data/RolePreviewBusiness", { method: "POST", body: { attributes: { name: "未授权" } } })).status, 403);
+  console.log("PASS 岗位预览检查管理员、CSRF、跨租户、按钮增减、关联成员分页和最小字段");
+
+  await page.goto(`${process.env.PUBLIC_ORIGIN}/system/position`);
+  const row = page.locator(".el-table__body-wrapper tr").filter({ hasText: "授权预览岗" }).first();
+  await row.getByRole("button", { name: "编辑权限", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "编辑岗位权限" });
+  await dialog.getByPlaceholder("例如：区域运营专员").fill("草稿岗位");
+  const currentNode = dialog.locator(".el-tree-node__content").filter({ hasText: "权限测试页" }).first();
+  assert.equal(await currentNode.getByRole("checkbox", { name: "权限测试页" }).isChecked(), true);
+  await currentNode.locator(".el-checkbox").click();
+  assert.equal(await currentNode.getByRole("checkbox", { name: "权限测试页" }).isChecked(), false);
+  await dialog.getByRole("button", { name: "预览变更" }).click();
+  const preview = page.getByRole("dialog", { name: "岗位变更预览" });
+  await preview.getByText("授权预览岗 → 草稿岗位", { exact: true }).waitFor();
+  await preview.getByText(/移除页面.*权限测试页/).waitFor();
+  await preview.getByText(/关联成员 11 人，其中停用 1 人/).waitFor();
+  await preview.locator(".el-pager").getByText("2", { exact: true }).click();
+  await preview.getByText(/岗位成员10/).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await preview.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
+  await preview.getByRole("button", { name: "返回编辑" }).click();
+  await preview.waitFor({ state: "hidden" });
+  assert.equal(await dialog.getByPlaceholder("例如：区域运营专员").inputValue(), "草稿岗位");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const stored = (await api(admin, "/api/positions/overview")).data.positions.find((item) => item.objectId === role.id);
+  assert.equal(stored.name, "授权预览岗");
+  assert.deepEqual(stored.pagePermissions, [current]);
+  console.log("PASS 真实岗位编辑、预览差异与第 2 页、390px 返回保留草稿、取消后授权未变");
+
+  const grant = await new Parse.Query("AllotPermission").equalTo("role", role).first(master);
+  // 临时数据模拟历史错配，确保外企业的授权记录永远不授予本企业操作权限。
+  await grant.save({ company: foreignCompany }, master);
+  assert.equal((await api(member, "/api/data/query", { method: "POST", body: restricted })).status, 403);
+  await grant.save({ company }, master);
+  assert.equal((await api(member, "/api/data/query", { method: "POST", body: restricted })).status, 200);
+  console.log("PASS 当前企业与岗位授权取交集，外企业历史记录不生效");
+
+  await row.getByRole("button", { name: "编辑权限", exact: true }).click();
+  await currentNode.locator(".el-checkbox").click();
+  const saved = page.waitForResponse((response) => response.url().endsWith(`/api/positions/${role.id}`) && response.request().method() === "PUT");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  assert.equal((await saved).status(), 200);
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal((await api(member, "/api/data/query", { method: "POST", body: restricted })).status, 403);
+  console.log("PASS 真实岗位页显式保存撤回页面后，旧登录后续业务查询被拒绝");
+}
+
 /** @returns {Promise<void>} 执行持久化、安全边界及真实 SPA 验证，finally 回收全部测试服务和临时集群。 */
 async function main() {
   const dist = path.resolve(root, "../vue_admin/dist");
@@ -600,6 +713,7 @@ async function main() {
       }
     }
     if (process.env.ADMIN_TEST_QUERY === "1") await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);
     console.log("PASS 真实浏览器登录、动态路由装配与 11 个系统/视频/协同页面加载，无 API 模拟");
