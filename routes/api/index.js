@@ -36,6 +36,7 @@ const {
 const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
+const { multipartLimits } = require("../../lib/upload-limits");
 const { getReadiness } = require("../../services/readiness.service");
 const {
   serialize,
@@ -130,7 +131,7 @@ const upload = multer({
     destination: tempDirectory,
     filename: (req, file, callback) => callback(null, crypto.randomUUID()),
   }),
-  limits: { fileSize: config.upload.maxBytes, files: 1 },
+  limits: { ...multipartLimits, fileSize: config.upload.maxBytes },
   fileFilter: (req, file, callback) => {
     if (!uploadTypeForMime(file.mimetype)) return callback(badRequest("This file type is not allowed"));
     return callback(null, true);
@@ -146,7 +147,7 @@ const collabUpload = multer({
     destination: collabStorage.getTemporaryDirectory(),
     filename: (req, file, callback) => callback(null, crypto.randomUUID()),
   }),
-  limits: { fileSize: config.collab.maxFileBytes, files: 1 },
+  limits: { ...multipartLimits, fileSize: config.collab.maxFileBytes },
   fileFilter: (req, file, callback) => {
     const allowed = [
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -174,13 +175,21 @@ const loginLimiter = rateLimit({
   },
 });
 
-function authPayload(auth, csrfToken) {
+/**
+ * 返回客户端允许使用的登录/恢复信息和准确的滑动 JWT 到期时间。
+ * @param {object} auth 服务端验证的用户、企业与角色上下文。
+ * @param {string} csrfToken 当前会话的写入校验令牌。
+ * @param {string} sessionExpiresAt 最新签发令牌的 ISO 8601 到期时间。
+ * @returns {object} 脱敏认证 DTO，不包含 JWT 或内部会话 ID。
+ */
+function authPayload(auth, csrfToken, sessionExpiresAt) {
   return {
     user: serialize(auth.user, "_User"),
     company: serialize(auth.company, "Company"),
     role: auth.role ? serialize(auth.role, "Role") : null,
     isAdmin: auth.isAdmin,
     csrfToken,
+    sessionExpiresAt,
   };
 }
 
@@ -224,7 +233,7 @@ router.post(
       user.set("password", password);
       await user.logIn({ useMasterKey: true });
       const auth = await getAuthContext(user.id);
-      const { token, csrfToken, sessionId } = createSession(auth.userId);
+      const { token, csrfToken, sessionId, expiresAt } = createSession(auth.userId);
       setSessionCookie(res, token);
       try {
         await recordLoginActivity(auth, sessionId);
@@ -246,7 +255,7 @@ router.post(
           error: sessionError.message,
         });
       }
-      res.json({ data: authPayload(auth, csrfToken), requestId: req.requestId });
+      res.json({ data: authPayload(auth, csrfToken, expiresAt), requestId: req.requestId });
     } catch (error) {
       if (error.status) throw error;
       throw unauthorized("Invalid username or password");
@@ -258,7 +267,7 @@ router.get(
   "/auth/session",
   authenticate,
   asyncHandler(async (req, res) => {
-    res.json({ data: authPayload(req.auth, req.auth.csrf), requestId: req.requestId });
+    res.json({ data: authPayload(req.auth, req.auth.csrf, req.auth.sessionExpiresAt), requestId: req.requestId });
   })
 );
 
@@ -285,10 +294,11 @@ router.get(
    * 向已签发短时 Office 文件令牌的 ONLYOFFICE 服务提供当前工作簿；该接口不依赖浏览器 Cookie。
    * @param {import("express").Request} req 包含 documentId 和 query.token 的 Office 文件请求。
    * @param {import("express").Response} res 发送受控文件内容的响应对象。
+   * @param {import("express").NextFunction} next 文件传输错误交给统一错误中间件。
    * @returns {Promise<void>} 文件发送启动后兑现；令牌、文档状态或文件不存在时返回 401/404。
    * @throws {Error} Office 令牌校验、文档读取或文件发送失败时交给统一错误中间件。
    */
-  asyncHandler(async (req, res) => {
+  asyncHandler(async (req, res, next) => {
     const file = await getOfficeFile(req.params.documentId, req.query.token);
     res.set({
       "Cache-Control": "private, no-store",
@@ -298,7 +308,8 @@ router.get(
     });
     res.type(file.mimeType);
     res.sendFile(file.filePath, (error) => {
-      if (error && !res.headersSent) res.status(error.statusCode || 500).end();
+      if (error && res.headersSent) return next(error);
+      if (error) res.status(error.statusCode || 500).end();
     });
   })
 );
@@ -460,7 +471,7 @@ router.get(
     });
     res.type(file.mimeType);
     res.download(file.filePath, file.fileName, { dotfiles: "deny" }, (error) => {
-      if (error && !res.headersSent) next(error);
+      if (error) next(error);
     });
   })
 );

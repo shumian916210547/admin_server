@@ -98,8 +98,8 @@ ONLYOFFICE 的浏览器地址必须能被前端访问，BFF 地址必须能访�
 | --- | --- | --- |
 | `GET` | `/healthz`、`/api/health` | 公共存活检查，BFF 能响应时返回 200。 |
 | `GET` | `/api/readiness` | 公共就绪检查：内部 Parse 健康返回 200 / ready，否则 503 / unavailable；不返回内部地址和详情。 |
-| `POST` | `/api/auth/login` | 登录并建立会话。 |
-| `GET` | `/api/auth/session` | 恢复会话。 |
+| `POST` | `/api/auth/login` | 登录并建立会话，返回 `data.sessionExpiresAt`。 |
+| `GET` | `/api/auth/session` | 恢复会话，并返回当前续期后的 `data.sessionExpiresAt`（ISO 8601）。 |
 | `POST` | `/api/auth/logout` | 退出登录。 |
 | `GET` | `/api/dashboard/overview` | 获取当前账号自身的登录与活跃统计，包含有登录记录的自然日。 |
 | `GET` | `/api/online-members` | 系统管理员查看当前企业在线会话的成员、手机号、时间和设备摘要。 |
@@ -153,6 +153,8 @@ admin_server/
 
 ## 质量与安全检查
 
+真实跨仓回归：先在相邻 `../vue_admin` 运行 `npm ci` 与 `npm run build`，然后在后端运行 `npm run test:integration`。需要非 root 本地 PostgreSQL 工具（`initdb`、`pg_ctl`、`createdb`；不在 PATH 时指定 `ADMIN_TEST_PG_BIN`）及 Playwright Chromium（`npx playwright install chromium`，或用 `ADMIN_UI_BROWSER_EXECUTABLE` 指定已安装的 Chromium）。测试只使用临时回环数据库和随机合成数据，验证真实认证、租户隔离、Schema/文件、就绪状态不可用和重试恢复以及浏览器页面加载，结束时清理；不使用生产实例。可设置 `ADMIN_TEST_COLLAB=1` 单独追加协同三轮测试、`ADMIN_TEST_CAMERA=1` 追加摄像头隔离测试；`ADMIN_TEST_FULL_DOMAIN=1` 仍执行两者。摄像头测试需可枚举且绑定的私有 IPv4 网卡。
+
 ```powershell
 npm run check
 npm run security:check
@@ -204,3 +206,7 @@ npm run test:collab-browser
 依赖覆盖将 busboy、GraphQL 工具、follow-redirects 和 UUID 固定在已修复的兼容版本范围。GraphQL 工具的 promise helper 保持 1.3.x 以支持 Node.js 20；UUID 保持 CommonJS v4 调用兼容。当前生产依赖审计为 0 漏洞；更新覆盖规则后应执行回归。完整记录见 [功能与界面质量报告](docs/ADMIN_QUALITY_REPORT.md)。
 
 主动退出会话会在服务端按已验证的企业、用户和 JWT jti 写入撤销标记，再清除 Cookie；旧 Cookie 重放会被拒绝，同一账号的其他设备保持登录。
+
+认证 Cookie 畸形或重复时返回 401，不影响仅包含无关坏编码 Cookie 的有效会话。写操作缺少认证上下文时拒绝；通用上传和协同导入额外限制 16 个表单字段、单字段 64 KiB，以控制内存占用。
+
+开发监听继续使用 `npm run start:dev`（Node 原生 `--watch`），不再安装未被项目使用的 nodemon 及其 glob 依赖；全量 `npm audit` 可检查开发依赖。

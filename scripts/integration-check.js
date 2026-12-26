@@ -57,7 +57,7 @@ async function freePort() {
 
 /** @param {http.Server} server 必填，测试 HTTP 服务。 @param {number} port 必填，空闲端口。 @returns {Promise<void>} 仅监听回环并登记清理。 */
 async function listen(server, port) {
-  servers.push(server);
+  if (!servers.includes(server)) servers.push(server);
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
 }
 
@@ -89,12 +89,17 @@ async function login(username, password) {
   const result = await api(client, "/api/auth/login", { method: "POST", body: { username, password } });
   assert.equal(result.status, 200, "隔离账号应能登录");
   client.csrf = result.data.csrfToken;
+  client.sessionExpiresAt = result.data.sessionExpiresAt;
+  assert(Number.isFinite(Date.parse(client.sessionExpiresAt)) && Date.parse(client.sessionExpiresAt) > Date.now(), "登录返回有效会话到期时间");
   assert.match(result.response.headers.get("set-cookie"), /HttpOnly/i);
   return client;
 }
 
 /** @returns {Promise<void>} 执行持久化、安全边界及真实 SPA 验证，finally 回收全部测试服务和临时集群。 */
 async function main() {
+  const dist = path.resolve(root, "../vue_admin/dist");
+  try { await fs.access(path.join(dist, "index.html")); }
+  catch { throw new Error("请先在相邻 vue_admin 仓库执行 npm run build。"); }
   temporary = await fs.mkdtemp(path.join(os.tmpdir(), "shumian-integration-"));
   const databasePort = await freePort();
   const internalPort = await freePort();
@@ -117,7 +122,9 @@ async function main() {
   try {
     const dataDirectory = path.join(temporary, "pgdata");
     await run(pgTool("initdb"), ["-D", dataDirectory, "-U", "qa_owner", "-A", "trust", "--no-locale", "-E", "UTF8"], "创建临时数据库集群");
-    await run(pgTool("pg_ctl"), ["-D", dataDirectory, "-l", path.join(temporary, "postgres.log"), "-w", "-t", "30", "-o", `-h 127.0.0.1 -p ${databasePort} -F`, "start"], "启动临时数据库");
+    // 测试客户端只使用回环 TCP，关闭不需要的 Unix 套接字，避免依赖系统运行目录。
+    const socketOption = process.platform === "win32" ? "" : " -c unix_socket_directories=";
+    await run(pgTool("pg_ctl"), ["-D", dataDirectory, "-l", path.join(temporary, "postgres.log"), "-w", "-t", "30", "-o", `-h 127.0.0.1 -p ${databasePort} -F${socketOption}`, "start"], "启动临时数据库");
     clusterStarted = true;
     await run(pgTool("createdb"), ["-h", "127.0.0.1", "-p", String(databasePort), "-U", "qa_owner", "qa_admin"], "创建测试库");
     const express = require("express");
@@ -136,7 +143,11 @@ async function main() {
     console.log("PASS 独立 PostgreSQL/Parse/BFF 启动与首次初始化，现有环境未改动");
 
     const admin = await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
-    assert.equal((await api(admin, "/api/auth/session")).status, 200);
+    const session = await api(admin, "/api/auth/session");
+    assert.equal(session.status, 200);
+    assert(Date.parse(session.data.sessionExpiresAt) >= Date.parse(admin.sessionExpiresAt), "滑动会话到期时间不得提前");
+    const renewedToken = decodeURIComponent(admin.cookie.slice(admin.cookie.indexOf("=") + 1));
+    assert.equal(Date.parse(session.data.sessionExpiresAt), require("jsonwebtoken").decode(renewedToken).exp * 1000, "恢复会话返回值与新 JWT 一致");
     assert.equal((await api({}, "/api/data/query", { method: "POST", body: { className: "Module" } })).status, 401);
     assert.equal((await api(admin, "/api/data/query", { method: "POST", body: { className: "Module" }, csrf: false })).status, 403);
     assert.equal((await api(admin, "/api/auth/session", { origin: "https://untrusted.invalid" })).status, 403);
@@ -187,10 +198,12 @@ async function main() {
     assert.equal((await api(admin, "/api/data/query", { method: "POST", body: query })).data.count, 0);
     console.log("PASS 文件白名单、真实上传下载、跨租户拒绝及删除持久化");
 
-    if (process.env.ADMIN_TEST_FULL_DOMAIN === "1") {
+    if (process.env.ADMIN_TEST_FULL_DOMAIN === "1" || process.env.ADMIN_TEST_COLLAB === "1") {
       const collabResult = await run(process.execPath, ["scripts/collab-three-cycle-test.js"], "隔离协同三轮回归");
       assert.match(collabResult, /COLLAB_THREE_CYCLE_PASS/);
       console.log(collabResult.match(/COLLAB_THREE_CYCLE_PASS[^\r\n]*/)[0]);
+    }
+    if (process.env.ADMIN_TEST_FULL_DOMAIN === "1" || process.env.ADMIN_TEST_CAMERA === "1") {
       process.env.CAMERA_TEST_BROWSER = "0";
       process.env.CAMERA_TEST_MEDIAMTX = path.join(temporary, "not-installed.exe");
       const cameraResult = await run(process.execPath, ["scripts/camera-test.js"], "隔离摄像头接口回归");
@@ -207,12 +220,15 @@ async function main() {
       upstream.on("error", () => { res.status(502).end(); });
       req.pipe(upstream);
     });
-    const dist = path.resolve(root, "../vue_admin/dist");
     frontend.use(express.static(dist));
     frontend.use((req, res) => res.sendFile(path.join(dist, "index.html")));
     await listen(http.createServer(frontend), frontendPort);
     const { chromium } = require("playwright");
-    browser = await chromium.launch({ headless: true, channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
+    // 允许使用已安装的 Chromium；未指定时保留 Playwright 默认浏览器及 Windows Edge 行为。
+    const browserExecutable = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
+    browser = await chromium.launch({ headless: true, ...(browserExecutable
+      ? { executablePath: browserExecutable }
+      : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", serviceWorkers: "block" });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -221,11 +237,54 @@ async function main() {
     await page.getByLabel("密码").fill(process.env.INITIAL_ADMIN_PASSWORD);
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.waitForURL(/\/home$/);
+    const healthCard = page.getByRole("region", { name: "系统健康" });
+    await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
+    const ready = await api({}, "/api/readiness");
+    assert.equal(ready.status, 200);
+    assert.equal(ready.data.status, "ready");
+    assert.equal(ready.response.headers.get("cache-control"), "no-store");
+    // 停止隔离 Parse HTTP 监听，而非伪造 API 响应；恢复后继续真实系统测试。
+    await new Promise((resolve) => { parseServer.server.closeAllConnections(); parseServer.server.close(resolve); });
+    try {
+      // 就绪服务最多缓存 1 秒，等待短缓存过期后进行真实的失败/恢复检测。
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      const unavailable = await api({}, "/api/readiness");
+      assert.equal(unavailable.status, 503);
+      assert.equal(unavailable.data.status, "unavailable");
+      assert.equal(unavailable.response.headers.get("retry-after"), "1");
+      await healthCard.getByRole("button", { name: "重新检测" }).click();
+      await healthCard.getByText("基础服务暂未就绪", { exact: true }).waitFor();
+    } finally {
+      await listen(parseServer.server, internalPort);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await healthCard.getByRole("button", { name: "重新检测" }).click();
+    await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
+    assert.equal((await page.request.get(`${process.env.PUBLIC_ORIGIN}/api/auth/session`)).status(), 200);
+    console.log("PASS 真实就绪端点、健康卡不可用与恢复重试，不破坏登录会话");
     for (const target of ["system/module", "system/table", "system/organization", "system/member", "system/position", "system/online-member", "camera/organizations", "camera/devices", "camera/members", "camera/video", "collab/spreadsheet"]) {
       await page.goto(`${process.env.PUBLIC_ORIGIN}/${target}`);
       await page.waitForFunction(() => !document.querySelector(".page-loading__indicator"));
       await page.locator("h1").waitFor();
       assert(!await page.getByText("页面运行异常", { exact: true }).count(), `${target} 无运行异常`);
+      if (target === "system/module") {
+        await page.getByRole("button", { name: "导出", exact: true }).click();
+        const dialog = page.locator(".el-dialog:visible");
+        await dialog.getByRole("radio", { name: "当前显示页" }).waitFor({ state: "attached" });
+        assert(await dialog.getByRole("radio", { name: "当前显示页" }).isChecked());
+        await dialog.locator(".el-table__body-wrapper .el-checkbox").first().click();
+        await dialog.getByText(/已选择 1 条/).waitFor();
+        const fullQuery = page.waitForResponse((response) => response.url().endsWith("/api/data/query") &&
+          response.request().postDataJSON()?.className === "Module");
+        await dialog.getByText("全部授权记录", { exact: true }).click();
+        assert.equal((await fullQuery).status(), 200);
+        await dialog.getByText(/已选择 0 条/).waitFor();
+        await dialog.locator(".el-table__body-wrapper .el-checkbox").first().click();
+        const download = page.waitForEvent("download");
+        await dialog.getByRole("button", { name: "确认", exact: true }).click();
+        assert((await download).suggestedFilename().endsWith(".csv"));
+        console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
+      }
     }
     assert.deepEqual(errors, []);
     console.log("PASS 真实浏览器登录、动态路由装配与 11 个系统/视频/协同页面加载，无 API 模拟");

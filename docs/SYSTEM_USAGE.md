@@ -87,7 +87,7 @@ flowchart TD
 3. 登录成功后，服务端写入 `HttpOnly`、`SameSite=Strict` 会话 Cookie，并把 CSRF 令牌、安全的用户/公司/角色上下文返回给页面。
 4. 前端依据用户已分配的模块、路由和权限加载菜单。
 
-默认会话有效期为 30 天（`AUTH_TTL_SECONDS=2592000`）。每次通过认证的有效 API 请求都会重新签发同一会话的 Cookie，把过期时间滑动到当前时间之后；因此用户持续操作时无需重复登录，连续 30 天没有有效操作才会要求重新登录。生产环境会启用 `Secure`，Cookie 保持 `HttpOnly`、`SameSite=Strict` 和根路径作用域。前端只保存 CSRF 令牌和脱敏用户上下文，不保存或读取会话 Token。
+默认会话有效期为 30 天（`AUTH_TTL_SECONDS=2592000`）。每次通过认证的有效 API 请求都会重新签发同一会话的 Cookie，把过期时间滑动到当前时间之后；因此用户持续操作时无需重复登录，连续 30 天没有有效操作才会要求重新登录。生产环境会启用 `Secure`，Cookie 保持 `HttpOnly`、`SameSite=Strict` 和根路径作用域。前端只保存 CSRF 令牌和脱敏用户上下文，不保存或读取会话 Token。登录和会话恢复的 `data.sessionExpiresAt` 返回本次签发 JWT 的准确 ISO 8601 到期时间，可供客户端显示或提醒；其他有效 API 请求仍可能继续延长会话，不得把旧提示当作授权依据。重复或无效会话 Cookie 返回 401，其他 Cookie 的坏编码不会破坏有效会话。
 
 账号必须属于一个有效的 Company。被标记为不可用的账号、没有 Company 的账号或无法获得角色上下文的账号不能正常使用系统。
 
@@ -293,7 +293,7 @@ Module 是菜单中的一级业务模块，Route 是其下的页面路由。模�
 
 ## 7. 文件上传
 
-上传统一经过 `POST /api/files`，需要已登录会话与 CSRF 令牌。默认最大大小由 `UPLOAD_MAX_BYTES` 控制（模板为 10 MiB）。当前服务端允许的真实类型包括：
+上传统一经过 `POST /api/files`，需要已登录会话与 CSRF 令牌。默认最大大小由 `UPLOAD_MAX_BYTES` 控制（模板为 10 MiB）。除单文件大小限制外，通用上传及协同导入最多接受 16 个附加表单字段、每字段 64 KiB，超出字段数量或大小返回 413。当前服务端允许的真实类型包括：
 
 - 图片：JPEG、PNG、GIF、WebP、AVIF
 - 音频：MP3、WAV、OGG、WebM、M4A

@@ -206,7 +206,12 @@ async function runWhiteBoxChecks() {
   assert.match(officeSource, /region: "zh-CN"/);
   assert.match(officeSource, /coEditing: \{ mode: "fast", change: false \}/);
   assert.match(officeSource, /user: \{ id: auth\.userId, name:/);
-  assert.match(csvSource, /Prevent spreadsheet formula injection/);
+  // 直接执行同仓配套前端 CSV 序列化逻辑；不依赖某种语言的注释作为安全证据。
+  const { CsvSheet } = await import(`data:text/javascript;base64,${Buffer.from(csvSource).toString("base64")}`);
+  for (const dangerous of ["=1", " +1", "\t@SUM(A1:A2)", "\u0001-1", "＋1", "＠1"]) {
+    assert.equal(new CsvSheet(["Header"], [[dangerous]]).content, `"Header"\r\n"'${dangerous}"`);
+  }
+  assert.equal(new CsvSheet(["Header"], [['normal,"text"']]).content, '"Header"\r\n"normal,""text"""');
   assert.doesNotMatch(routeSource, /router\.(get|post|put|patch|delete)\(\s*["'`]\/collab\/ws/);
   pass("C2-WB BFF 认证/CSRF、事务锁、稳定排序与前端 UX 结构");
 
