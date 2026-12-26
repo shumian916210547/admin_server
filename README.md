@@ -226,3 +226,11 @@ npm run test:collab-browser
 `GET /api/organization/member-review` 只面向当前企业系统管理员。`organizationId` 与 `includeDescendants` 限定组织，`category` 接受 all、disabled、delegates 或 missingRole，`searchBy` 仅支持 username、name，`keyword` 最长 64 字符。分类统计包含同范围的全部匹配记录，明细按创建时间与 ID 倒序分页，最多 100 行。复核不返回联系方式或组织权限明细。普通成员查询只取必要字段，不展开岗位与组织对象。
 
 在后端执行 `ADMIN_TEST_REVIEW=1 npm run test:integration`。覆盖普通成员拒绝、跨企业组织、直属和下级、多组织去重、分页、姓名检索及 390px 展示。
+
+## 动态表格查询与跨页导出（1.4.0）
+
+在动态业务页勾选文本“精确匹配”或数值“区间”，可选择可见字段升降序，点击“查询”。打开“导出”时默认当前页。“本次查询全部页”会重新读取匹配条件的记录，“全部授权记录”忽略页面筛选。切换范围会清除选择，勾选需要的行和列后确认。
+
+已授权的 `POST /api/data/query` 按真实 Schema 解析数字区间。`greaterThanOrEqualTo` 和 `lessThanOrEqualTo` 接受有限数值，拒绝反向、重复或与同字段其他条件冲突的范围。`sort: { field, direction }` 支持 asc 或 desc，限制为真实的单层标量字段，用 objectId 同向打破并列，并回传实际排序。不得混用旧 `descending`；旧协议限最多五个合法排序列。企业和组织范围单独构造，计数、分页和导出重查均需授权。
+
+在后端执行 `ADMIN_TEST_QUERY=1 npm run test:integration`，在隔离企业创建动态路由，检查双租户、错误参数、真实浏览器筛选与翻页，核对下载 CSV 的内容和顺序。

@@ -10,7 +10,7 @@ const filename = path.resolve(__dirname, "../services/parse-data.service.js");
 const requireService = createRequire(filename);
 const queries = [];
 let savedDate;
-Parse.Schema.all = async () => [{ className: "RegressionRecord", fields: { at: { type: "Date" }, title: { type: "String" } } },
+Parse.Schema.all = async () => [{ className: "RegressionRecord", fields: { at: { type: "Date" }, title: { type: "String" }, amount: { type: "Number" } } },
   { className: "_User", fields: { at: { type: "Date" } } }];
 /** @returns {Promise<Array>} 记录真实 Query 编码结果，返回空数据，不执行网络请求。 */
 Parse.Query.prototype.find = async function () { queries.push(this.toJSON()); return []; };
@@ -42,6 +42,33 @@ async function main() {
   assert(encoded.includes("tenant-a"));
   assert(!encoded.includes("tenant-b"));
   console.log("PASS 日期区间正确编码且客户端 company 无法替换服务端租户");
+
+  const lower = { field: "amount", operator: "greaterThanOrEqualTo", value: -1.25 };
+  const upper = { field: "amount", operator: "lessThanOrEqualTo", value: 0 };
+  const sorted = { className: "RegressionRecord", filters: [upper, lower], sort: { field: "amount", direction: "asc" } };
+  assert.deepEqual((await queryRecords(auth, sorted)).sort, sorted.sort);
+  assert.equal(queries.at(-1).order, "amount,objectId");
+  assert.deepEqual(queries.at(-1).where.$and[1].amount, { $gte: -1.25, $lte: 0 });
+  await queryRecords(auth, { ...sorted, sort: { field: "title", direction: "desc" } });
+  assert.equal(queries.at(-1).order, "-title,-objectId");
+  await queryRecords(auth, { className: "RegressionRecord", descending: "createdAt,objectId" });
+  assert.equal(queries.at(-1).order, "-createdAt,-objectId");
+  const before = queries.length;
+  for (const invalid of [
+    ...[null, "0", Infinity, false, date].map((value) => ({ filters: [{ ...lower, value }] })),
+    { filters: [lower, lower] }, { filters: [upper, { ...lower, value: 1 }] },
+    { filters: [upper, { ...lower, operator: "equalTo" }] },
+    { filters: [{ ...lower, field: "at", value: date }, { ...upper, field: "at", value: { ...date, iso: "2024-01-01T00:00:00Z" } }] },
+    { sort: undefined, descending: "company.name" }, { sort: undefined, descending: false },
+    { descending: "title" }, { sort: null }, { sort: { field: "title", direction: "invalid" } },
+    ...["password", "company", "unknown", "company.name", "sessionToken", "title,amount", "__proto__"].map(
+      (field) => ({ sort: { field, direction: "asc" } })
+    ),
+  ]) {
+    await assert.rejects(queryRecords(auth, { ...sorted, ...invalid }), (error) => error.status === 400);
+  }
+  assert.equal(queries.length, before);
+  console.log("PASS 数字闭区间和稳定双向排序，错误条件与保留字段在读数据前拒绝");
 
   await createRecord(auth, "RegressionRecord", { at: date, title: "回归测试" });
   assert(savedDate instanceof Date);

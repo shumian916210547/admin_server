@@ -312,6 +312,98 @@ async function verifyMemberReview(admin, foreign, page) {
   console.log("PASS 真实成员页面选择组织、分类下钻、姓名检索和窄屏重置");
 }
 
+/**
+ * 写入隔离企业的可筛选动态页，验证真实 BFF、Schema、权限过滤、排序和跨页 CSV。
+ * @param {object} admin 必填，隔离企业管理员。
+ * @param {object} other 必填，其他企业管理员。
+ * @param {import("playwright").Page} page 登录同企业的真实页面。
+ * @returns {Promise<void>} 失败抛错，所有种子、文件及服务随临时集群清理。
+ */
+async function verifyDynamicQuery(admin, other, page) {
+  const Parse = require("parse/node");
+  const master = { useMasterKey: true };
+  const className = "PublishRegression";
+  const company = await new Parse.Query("Company").get((await api(admin, "/api/auth/session")).data.company.objectId, master);
+  const route = await new Parse.Object("Route").save({
+    company, targetClass: className, pageComponent: "/Wrapper", name: "交易记录", path: "rows", menu: true, rank: 1,
+  }, master);
+  await new Parse.Object("Module").save({ company, name: "业务查询", path: "business", menu: true, routes: [route], rank: 20 }, master);
+  await new Parse.Object("Schema").save({
+    company, name: className, nickName: "交易记录", fields: {
+      name: { type: "String", chineseName: "名称", isFilter: true, isTable: true, editComponent: "ElInput" },
+      amount: { type: "Number", chineseName: "金额", isFilter: true, isTable: true, editComponent: "ElInputNumber" },
+    },
+  }, master);
+  const values = [-2.5, -1.25, ...Array.from({ length: 12 }, (_, index) => index)];
+  for (const amount of values) {
+    const name = amount === 11 ? "订单甲" : amount === 10 ? "订单甲明细" : `记录${amount}元`;
+    const inserted = await api(admin, `/api/data/${className}`, { method: "POST", body: { attributes: { amount, name } } });
+    assert.equal(inserted.status, 201);
+  }
+  const lower = { field: "amount", operator: "greaterThanOrEqualTo", value: -1.25 };
+  const upper = { field: "amount", operator: "lessThanOrEqualTo", value: 0 };
+  const query = { className, filters: [upper, lower], sort: { field: "amount", direction: "asc" } };
+  const found = await api(admin, "/api/data/query", { method: "POST", body: query });
+  assert.equal(found.status, 200);
+  assert.equal(found.data.count, 2);
+  assert.deepEqual(found.data.data.map((item) => item.amount), [-1.25, 0]);
+  assert.deepEqual(found.data.sort, query.sort);
+  assert.equal((await api(other, "/api/data/query", { method: "POST", body: query })).data.count, 0);
+  for (const invalid of [
+    { sort: { field: "company", direction: "asc" } }, { sort: { field: "amount", direction: "bad" } },
+    { descending: "amount" }, { filters: [{ ...upper, value: "0" }] },
+    { filters: [lower, { ...upper, value: -2 }] }, { filters: [lower, lower] },
+  ]) {
+    assert.equal((await api(admin, "/api/data/query", { method: "POST", body: { ...query, ...invalid } })).status, 400);
+  }
+  console.log("PASS 真实数值区间含零与负数、排序、跨租户及冲突筛选拒绝");
+
+  await page.goto(`${process.env.PUBLIC_ORIGIN}/business/rows`);
+  const rows = page.locator(".common-table__data-wrap .el-table__body-wrapper");
+  await rows.getByText("订单甲", { exact: true }).first().waitFor();
+  const form = page.locator(".common-table__filters");
+  const search = form.getByRole("button", { name: "查询", exact: true });
+  const name = form.getByPlaceholder("请输入名称", { exact: true });
+  await name.fill("订单甲");
+  await form.getByText("精确匹配", { exact: true }).click();
+  await search.click();
+  await page.getByText(/共\s*1\s*条/).first().waitFor();
+  assert.equal(await rows.getByText("订单甲明细", { exact: true }).count(), 0);
+  await form.getByRole("button", { name: "重置", exact: true }).click();
+  await page.getByText(/共\s*14\s*条/).first().waitFor();
+  await form.getByText("区间", { exact: true }).click();
+  await form.getByPlaceholder("最小值", { exact: true }).fill("-1.25");
+  await form.getByPlaceholder("最大值", { exact: true }).fill("10");
+  await form.locator(".common-table__order").click();
+  await page.getByRole("option", { name: "金额升序" }).click();
+  await search.click();
+  await rows.getByText("记录-1.25元", { exact: true }).first().waitFor();
+  assert.match(await rows.locator("tr").first().innerText(), /记录-1\.25元/);
+  await name.fill("未提交关键词");
+  await page.locator(".el-pager").getByText("2", { exact: true }).click();
+  await rows.getByText("订单甲明细", { exact: true }).first().waitFor();
+  await form.getByRole("button", { name: "导出", exact: true }).click();
+  const dialog = page.locator(".el-dialog:visible");
+  await dialog.getByText(/已加载 2 条/).waitFor();
+  await dialog.getByText("本次查询全部页", { exact: true }).click();
+  await dialog.getByText(/已加载 12 条/).waitFor();
+  await dialog.locator(".el-table__header-wrapper .el-checkbox").first().click();
+  await dialog.getByText(/已选择 12 条/).waitFor();
+  const download = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  const file = await (await download).path();
+  const csv = await require("node:fs/promises").readFile(file, "utf8");
+  assert.equal(csv.split("\r\n").length, 13);
+  assert(csv.includes("记录-1.25元") && csv.includes("订单甲明细"));
+  assert(!csv.includes("记录-2.5元") && !csv.includes('"订单甲"'));
+  assert(csv.indexOf("记录-1.25元") < csv.indexOf("订单甲明细"));
+  await dialog.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
+}
+
 /** @returns {Promise<void>} 执行持久化、安全边界及真实 SPA 验证，finally 回收全部测试服务和临时集群。 */
 async function main() {
   const dist = path.resolve(root, "../vue_admin/dist");
@@ -372,7 +464,7 @@ async function main() {
 
     const className = "PublishRegression";
     assert.equal((await api(admin, "/api/schema", { method: "POST", body: { className, fields: [
-      { name: "name", type: "String" }, { name: "at", type: "Date" }, { name: "active", type: "Boolean" },
+      { name: "name", type: "String" }, { name: "at", type: "Date" }, { name: "active", type: "Boolean" }, { name: "amount", type: "Number" },
     ] } })).status, 201);
     const row = await api(admin, `/api/data/${className}`, { method: "POST", body: { attributes: {
       name: "持久化测试", at: { __type: "Date", iso: "2026-11-01T12:00:00.000Z" }, active: false,
@@ -507,6 +599,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
+    if (process.env.ADMIN_TEST_QUERY === "1") await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);
     console.log("PASS 真实浏览器登录、动态路由装配与 11 个系统/视频/协同页面加载，无 API 模拟");
