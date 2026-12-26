@@ -226,6 +226,92 @@ async function verifyPersonalSessions(page, foreign, tenant) {
   console.log("PASS 390px 个人中心真实取消、单条退出、刷新和批量退出，当前会话保持有效");
 }
 
+/**
+ * 在隔离企业建立两级组织、同名异租户和多组织成员，检查复核计数及页面。
+ * @param {object} admin 必填，临时企业管理员登录。
+ * @param {object} foreign 必填，另一企业管理员登录。
+ * @param {import("playwright").Page} page 真实登录的同源浏览器。
+ * @returns {Promise<void>} 用真实测试数据验证隔离、去重、权限、分页与交互，失败中止，集群最终销毁。
+ */
+async function verifyMemberReview(admin, foreign, page) {
+  const endpoint = "/api/organization/member-review";
+  const Parse = require("parse/node");
+  const master = { useMasterKey: true };
+  /** @param {string} name 组织名。 @param {string} [parentId] 上级记录。 @returns {Promise<object>} 创建测试节点并返回 DTO，失败抛错。 */
+  async function createNode(name, parentId) {
+    const response = await api(admin, "/api/organization/nodes", {
+      method: "POST", body: { name, parentId, type: parentId ? "department" : "headquarters" },
+    });
+    assert.equal(response.status, 201);
+    return response.data;
+  }
+  const rootNode = await createNode("复核总部");
+  const childNode = await createNode("复核分部", rootNode.objectId);
+  const rootOrg = await new Parse.Query("Organization").get(rootNode.objectId, master);
+  const subOrg = await new Parse.Query("Organization").get(childNode.objectId, master);
+  const company = await new Parse.Query("Company").get((await api(admin, "/api/auth/session")).data.company.objectId, master);
+  const role = await new Parse.Object("Role").save({ name: "复核岗位", company }, master);
+  const password = crypto.randomBytes(24).toString("hex");
+  const prefix = `review-${crypto.randomUUID()}`;
+  for (let index = 0; index < 3; index++) {
+    await new Parse.User().signUp({
+      company, username: `${prefix}-${index}`, password, name: ["复核甲", "复核乙", "复核丙"][index],
+      organization: index === 0 ? rootOrg : subOrg, organizationIds: index === 0 ? [rootOrg, subOrg] : [subOrg],
+      organizationAdmin: index === 1, isDelete: index === 2, ...(index === 0 ? { role } : {}),
+    }, master);
+  }
+  const member = await login(`${prefix}-0`, password);
+  assert.equal((await api(member, endpoint)).status, 403);
+  const base = `?organizationId=${rootNode.objectId}`;
+  assert.equal((await api(foreign, endpoint + base)).status, 404);
+  assert.equal((await api(foreign, `${endpoint}?keyword=${prefix}`)).data.count, 0);
+  for (const option of ["category=unknown", "searchBy=email", "category=all&category=disabled", "pageSize=101"]) {
+    assert.equal((await api(admin, `${endpoint}?${option}`)).status, 400);
+  }
+  const direct = await api(admin, endpoint + base);
+  assert.equal(direct.data.count, 1);
+  const scope = `${base}&includeDescendants=true`;
+  const all = await api(admin, endpoint + scope);
+  assert.deepEqual(all.data.summary, { all: 3, disabled: 1, delegates: 1, missingRole: 2 });
+  assert.deepEqual(Object.keys(all.data.members[0]).sort(), ["delegate", "disabled", "hasRole", "name", "objectId", "username"]);
+  const ids = new Set();
+  for (const number of [1, 2]) {
+    const result = await api(admin, `${endpoint}${scope}&category=missingRole&pageSize=1&page=${number}`);
+    assert.equal(result.data.count, 2);
+    ids.add(result.data.members[0].objectId);
+  }
+  assert.equal(ids.size, 2);
+  const list = await api(admin, `/api/organization/members${scope}`);
+  assert.equal(list.data.count, 3);
+  const assigned = list.data.members.find((item) => item.username === `${prefix}-0`);
+  assert.equal(assigned.roleId, role.id);
+  assert.deepEqual(assigned.organizationIds.sort(), [rootOrg.id, subOrg.id].sort());
+  console.log("PASS 组织复核权限、跨租户、直属和下级、多组织去重、最小字段及稳定分页");
+
+  await page.goto(`${process.env.PUBLIC_ORIGIN}/system/member`);
+  await page.getByText("复核总部", { exact: true }).first().click();
+  await page.getByRole("button", { name: "成员复核", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "成员复核" });
+  await dialog.getByRole("button", { name: /全部\s*3/ }).waitFor();
+  await dialog.getByRole("button", { name: /已停用\s*1/ }).click();
+  await dialog.getByText("复核丙", { exact: true }).waitFor();
+  assert.equal(await dialog.locator(".member-review__list li").count(), 1);
+  await dialog.locator(".el-select__wrapper").click();
+  await page.getByRole("option", { name: "姓名" }).click();
+  await dialog.getByPlaceholder("输入复核关键词").fill("复核乙");
+  await dialog.getByRole("button", { name: "检索", exact: true }).click();
+  await dialog.getByRole("button", { name: /全部\s*1/ }).waitFor();
+  await dialog.getByText("复核乙", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dialog.getByRole("button", { name: "重置", exact: true }).click();
+  await dialog.getByRole("button", { name: /全部\s*3/ }).waitFor();
+  assert.ok(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  console.log("PASS 真实成员页面选择组织、分类下钻、姓名检索和窄屏重置");
+}
+
 /** @returns {Promise<void>} 执行持久化、安全边界及真实 SPA 验证，finally 回收全部测试服务和临时集群。 */
 async function main() {
   const dist = path.resolve(root, "../vue_admin/dist");
@@ -421,6 +507,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
+    if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);
     console.log("PASS 真实浏览器登录、动态路由装配与 11 个系统/视频/协同页面加载，无 API 模拟");
     const originalCookie = admin.cookie;

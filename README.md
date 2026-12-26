@@ -218,3 +218,11 @@ npm run test:collab-browser
 登录后调用 `GET /api/account/sessions` 查看本人当前会话和最近 50 次其他有效登录。只返回设备摘要、记录 ID 和活动时间。`POST /api/account/sessions/revoke` 需 CSRF，提交已确认的 `objectIds`（1–50 个互异记录 ID）。当前会话、非本人、已失效或跨企业目标均在写入前整批拒绝。客户端不能指定身份。用户更换企业后，旧企业签发且已登记的登录会被拒绝。
 
 在后端单独执行 `ADMIN_TEST_ACCOUNT=1 npm run test:integration`，检查普通成员权限、换租户、无 CSRF、跨企业、批量撤销、390px 取消和确认。领域回归另开临时集群执行，避免叠加登录尝试触发限流。
+
+## 组织成员复核（1.3.0）
+
+系统管理员在“成员管理”选择组织和是否包含下级，打开“成员复核”。同一成员在一个分类内只算一次，分类可以重叠。未设岗位指没有岗位指针，不代表没有任何权限。
+
+`GET /api/organization/member-review` 只面向当前企业系统管理员。`organizationId` 与 `includeDescendants` 限定组织，`category` 接受 all、disabled、delegates 或 missingRole，`searchBy` 仅支持 username、name，`keyword` 最长 64 字符。分类统计包含同范围的全部匹配记录，明细按创建时间与 ID 倒序分页，最多 100 行。复核不返回联系方式或组织权限明细。普通成员查询只取必要字段，不展开岗位与组织对象。
+
+在后端执行 `ADMIN_TEST_REVIEW=1 npm run test:integration`。覆盖普通成员拒绝、跨企业组织、直属和下级、多组织去重、分页、姓名检索及 390px 展示。

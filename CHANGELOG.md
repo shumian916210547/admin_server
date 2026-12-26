@@ -1,5 +1,26 @@
 # 版本说明
 
+## 1.3.0（2026-12-26，PST）
+
+### 组织成员复核
+
+`GET /api/organization/member-review` 只面向当前企业系统管理员。`organizationId` 与 `includeDescendants` 限定组织，`category` 接受 all、disabled、delegates 或 missingRole，`searchBy` 仅支持 username、name，`keyword` 最长 64 字符。分类统计包含同范围的全部匹配记录，明细按创建时间与 ID 倒序分页，最多 100 行。复核不返回联系方式或组织权限明细。普通成员查询只取必要字段，不展开岗位与组织对象。
+
+### 升级、兼容与回滚
+
+| 组合 | 行为 |
+| --- | --- |
+| admin_server 1.3.0 + vue_admin 0.4.0 | 配套版本。系统管理员在“成员管理”选择组织和是否包含下级，打开“成员复核”。同一成员在一个分类内只算一次，分类可以重叠。未设岗位指没有岗位指针，不代表没有任何权限。 |
+| 新服务端与上一版前端 | 原入口和请求继续工作，先升级服务端。 |
+| 新前端与上一版服务端 | 新入口无法获取汇总时显示不可用，原成员列表仍可用。 |
+
+1. 从 1.2.0 / 0.3.0 升级前，保存 PostgreSQL 一致性备份、文件存储、配置及上一版静态产物。无需新增数据库迁移。新建环境仍按 README 初始化。
+2. 用 Node 20.19+（20.x）或 22.12+ 执行两仓 `npm ci`、安全检查、离线回归及全量审计，运行后端 `npm run check`、`npm run test:http` 和前端 `npm run build`、`npm run test:toolchain`。
+3. 在具备非 root PostgreSQL、Chromium 和相邻前端产物的隔离环境验证。在后端执行 `ADMIN_TEST_REVIEW=1 npm run test:integration`。覆盖普通成员拒绝、跨企业组织、直属和下级、多组织去重、分页、姓名检索及 390px 展示。
+4. 异常时先恢复旧静态产物，再按需回退服务端与配置。本模块只读，回退不需修改岗位或重建组织。不覆盖新增业务数据。
+
+本次仅发布源码版本。实体设备、现场容量及已部署 ONLYOFFICE 需独立验收。
+
 ## 1.2.0（2026-12-26，PST）
 
 ### 个人登录设备管理

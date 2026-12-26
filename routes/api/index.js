@@ -674,6 +674,17 @@ router.get(
   })
 );
 
+/**
+ * 管理员按组织范围复核成员。只读，不接收客户端身份或企业条件。
+ * @param {import("express").Request} req 已认证请求，query 支持组织、子节点、分类、检索项、检索词和分页。
+ * @param {import("express").Response} res 返回分组统计和最小化成员列表，权限或参数错误由统一中间件处理。
+ * @returns {Promise<void>} 发送当前企业复核结果。
+ */
+router.get("/organization/member-review", asyncHandler(async (req, res) => {
+  const result = await listOrganizationMembers(req.auth, req.query, true);
+  res.json({ data: result, requestId: req.requestId });
+}));
+
 router.get(
   "/organization/members",
   /**
