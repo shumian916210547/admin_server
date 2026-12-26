@@ -159,13 +159,25 @@ async function main() {
     const express = require("express");
     const multer = require("multer");
     const { requestContext } = require("../middleware/request-context");
-    const { originGuard } = require("../middleware/origin");
+    const { originGuard, csrfGuard } = require("../middleware/origin");
+    const { multipartLimits } = require("../lib/upload-limits");
+    const { config } = require("../config/env");
+    const { createSession, readSession, renewSessionCookie } = require("../services/auth.service");
+    const jwt = require("jsonwebtoken");
     const { handleHttpError } = require("../middleware/error-handler");
     const mini = express();
     mini.use(requestContext);
     mini.use((req, res, next) => { res.vary("Accept-Encoding"); next(); });
     mini.use(originGuard);
-    mini.post("/upload", multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 } }).single("file"), (req, res) => res.sendStatus(200));
+    mini.post("/upload", multer({ storage: multer.memoryStorage(), limits: { ...multipartLimits, fileSize: 4 } }).single("file"), (req, res) => res.sendStatus(200));
+    // 仅隔离 HTTP 夹具使用签名服务，不调用真实数据库：认证与续期令牌必须一致。
+    mini.get("/session-cookie", (req, res) => {
+      const session = readSession(req);
+      res.json({ expiresAt: renewSessionCookie(res, session) });
+    });
+    mini.post("/csrf-without-auth", csrfGuard, (req, res) => res.sendStatus(200));
+    mini.post("/csrf-without-token", (req, res, next) => { req.auth = {}; next(); }, csrfGuard, (req, res) => res.sendStatus(200));
+    mini.post("/csrf-authenticated", (req, res, next) => { req.auth = readSession(req); next(); }, csrfGuard, (req, res) => res.sendStatus(204));
     mini.get("/stream", (req, res, next) => { res.write("partial"); next(new Error("stream failed")); });
     mini.get("/abort", (req, res) => { res.write("start"); });
     mini.use(handleHttpError);
@@ -180,6 +192,49 @@ async function main() {
     assert.match(upload.headers.get("vary"), /Accept-Encoding/i);
     assert.match(upload.headers.get("vary"), /Origin/i);
     await assertError(upload, 413, "UPLOAD_ERROR");
+    // 限制 multipart 字段数量和值长度，失败不能命中业务处理器。
+    const normal = new FormData();
+    normal.append("file", new Blob(["ok"]), "test.txt");
+    normal.append("label", "示例");
+    assert.equal((await fetch(miniUrl + "/upload", { method: "POST", body: normal })).status, 200);
+    const tooMany = new FormData();
+    tooMany.append("file", new Blob(["ok"]), "test.txt");
+    for (let i = 0; i < 17; i++) tooMany.append("field" + i, "value");
+    await assertError(await fetch(miniUrl + "/upload", { method: "POST", body: tooMany }), 413, "UPLOAD_ERROR");
+    const oversizedField = new FormData();
+    oversizedField.append("file", new Blob(["ok"]), "test.txt");
+    oversizedField.append("label", "x".repeat(64 * 1024 + 1));
+    await assertError(await fetch(miniUrl + "/upload", { method: "POST", body: oversizedField }), 413, "UPLOAD_ERROR");
+
+    const signed = createSession("test-user");
+    const cookieName = config.auth.cookieName;
+    const cookie = cookieName + "=" + signed.token;
+    assert.equal(signed.expiresAt, new Date(jwt.decode(signed.token).exp * 1000).toISOString());
+    const renewed = await fetch(miniUrl + "/session-cookie", { headers: { Cookie: "unrelated=%ZZ; " + cookie } });
+    assert.equal(renewed.status, 200);
+    const newCookie = renewed.headers.getSetCookie()[0].split(";")[0];
+    const claims = readSession({ headers: { cookie: newCookie } });
+    assert.equal(claims.jti, signed.sessionId);
+    assert.equal(claims.csrf, signed.csrfToken);
+    assert.equal((await renewed.json()).expiresAt, new Date(claims.exp * 1000).toISOString());
+    for (const invalidCookie of [
+      cookieName + "=%ZZ", cookie + "; " + cookie, cookieName + "=; " + cookie,
+      cookieName + "=invalid-token", "unrelated=%ZZ",
+    ]) {
+      const response = await fetch(miniUrl + "/session-cookie", { headers: { Cookie: invalidCookie } });
+      await assertError(response, 401, "UNAUTHORIZED");
+      assert.equal(response.headers.get("set-cookie"), null);
+    }
+    const missingClaims = jwt.sign({ sub: "test-user" }, config.auth.jwtSecret, {
+      algorithm: "HS256", issuer: "shumian-admin-api", audience: "shumian-admin-web", expiresIn: 60,
+    });
+    await assertError(await fetch(miniUrl + "/session-cookie", { headers: { Cookie: cookieName + "=" + missingClaims } }), 401, "UNAUTHORIZED");
+    await assertError(await fetch(miniUrl + "/csrf-without-auth", { method: "POST" }), 401, "UNAUTHORIZED");
+    await assertError(await fetch(miniUrl + "/csrf-without-token", { method: "POST" }), 403, "FORBIDDEN");
+    await assertError(await fetch(miniUrl + "/csrf-authenticated", { method: "POST", headers: { Cookie: cookie } }), 403, "FORBIDDEN");
+    assert.equal((await fetch(miniUrl + "/csrf-authenticated", {
+      method: "POST", headers: { Cookie: cookie, "X-CSRF-Token": signed.csrfToken },
+    })).status, 204);
     const stream = await fetch(miniUrl + "/stream");
     assert.equal(await stream.text(), "partial");
     assert.equal(delegated, true);
@@ -194,7 +249,7 @@ async function main() {
     assert.equal(requests.filter((entry) => entry.requestId === "abort-regression" && entry.aborted).length, 1);
     assert.equal(requests.filter((entry) => entry.requestId === "abort-regression").length, 1);
     assert.equal(requests.filter((entry) => entry.requestId === "proxy:trace-123").length, 1);
-    console.log("PASS HTTP regression: request IDs, no-store, CORS, body/upload error mapping, redaction, sent headers, aborted requests, readiness success/failure/recovery/timeout/concurrency");
+    console.log("PASS HTTP regression: request IDs, no-store, CORS, body/upload error mapping, redaction, sent headers, aborted requests, readiness success/failure/recovery/timeout/concurrency, bounded multipart fields, session expiry/invalid cookies and fail-closed CSRF");
   } finally {
     for (const server of servers.reverse()) {
       server.closeAllConnections();

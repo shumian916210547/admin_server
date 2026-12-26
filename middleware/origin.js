@@ -1,5 +1,5 @@
 const { config } = require("../config/env");
-const { forbidden } = require("../lib/http-error");
+const { forbidden, unauthorized } = require("../lib/http-error");
 
 /**
  * 判断请求是否属于协同领域，兼容应用级中间件和 /api 路由器内部的路径表现。
@@ -67,11 +67,15 @@ function originGuard(req, res, next) {
  * @param {import("express").Response} res 当前 HTTP 响应，当前实现不直接写入响应。
  * @param {import("express").NextFunction} next 继续路由或传递拒绝错误的 Express 回调。
  * @returns {void} CSRF 校验通过或请求无需校验时继续。
- * @throws {import("../lib/http-error").HttpError} 来源或 X-CSRF-Token 无效时通过 next 传递 403。
+ * @throws {import("../lib/http-error").HttpError} 认证上下文缺失时返回 401；来源或 X-CSRF-Token 无效时返回 403。
  */
 function csrfGuard(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
-  if (!req.auth) return next();
+  // 认证中间件缺失或会话声明不完整时拒绝写入，不允许空令牌比较通过。
+  if (!req.auth) return next(unauthorized());
+  if (typeof req.auth.csrf !== "string" || !req.auth.csrf) {
+    return next(forbidden("The CSRF token is missing or invalid"));
+  }
   if (!isAllowedOrigin(req, req.get("origin"))) return next(forbidden("This origin is not allowed"));
   if (req.get("x-csrf-token") !== req.auth.csrf) {
     return next(forbidden("The CSRF token is missing or invalid"));

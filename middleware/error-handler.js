@@ -29,9 +29,12 @@ function handleHttpError(error, req, res, next) {
 
   const bodyError = bodyErrors.get(error.type);
   const uploadError = error instanceof multer.MulterError;
+  const uploadSizeError = uploadError && [
+    "LIMIT_FILE_SIZE", "LIMIT_FIELD_VALUE", "LIMIT_FIELD_COUNT", "LIMIT_PART_COUNT",
+  ].includes(error.code);
   const httpError = error instanceof HttpError;
   const status = httpError ? error.status : bodyError ? bodyError.status : uploadError
-    ? (error.code === "LIMIT_FILE_SIZE" ? 413 : 400) : 500;
+    ? (uploadSizeError ? 413 : 400) : 500;
   const code = httpError ? error.code : bodyError ? bodyError.code : uploadError ? "UPLOAD_ERROR" : "INTERNAL_ERROR";
   const message = httpError || uploadError ? error.message : bodyError ? bodyError.message : "An unexpected error occurred";
 
