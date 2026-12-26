@@ -328,11 +328,16 @@ Module 是菜单中的一级业务模块，Route 是其下的页面路由。模�
 
 ## 11. BFF API 概览
 
-所有 `/api` 路径均由 `admin_server/routes/api/index.js` 提供。除健康检查和登录外，接口需要合法会话；所有会修改状态的接口需要 `X-CSRF-Token`。
+负载均衡器可用 `/healthz` 作存活探针、`/api/readiness` 作就绪探针，后者仅向服务端预配置的 Parse URL 发出只读 `/health` 请求，2 秒超时，并复用 1 秒内的结果。它不等于数据库完整读写、协同文档或摄像头连接的验收。该接口与原健康检查不需要会话，但仍受 CORS 白名单约束，不返回凭据、内部地址或租户资料。
+
+BFF 响应默认 `Cache-Control: no-store`，合法 `X-Request-Id`（1–128 个 ASCII 字符，字母数字开头，可包含点、下划线、冒号和连字符）会被保留，无效 ID 则由服务器生成 UUID。在受信跨源前端可读取响应的 `X-Request-Id`。错误正文沿用 `error.code`、`error.message` 与 `requestId`：非法 JSON 为 400，超限为 413，不支持的编码或字符集为 415；上传文件超限仍使用 `UPLOAD_ERROR` 错误码。
+
+所有 `/api` 路径均由 `admin_server/routes/api/index.js` 提供。除健康/就绪检查、登录及另有专用令牌的 Office 接口外，接口需要合法会话；所有会修改状态的接口需要 `X-CSRF-Token`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/health` | BFF 健康状态。 |
+| `GET` | `/api/health` | BFF 进程存活状态，不依赖 Parse。 |
+| `GET` | `/api/readiness` | 匿名内部 Parse 就绪探测：200 `data.status=ready` 或 503 `data.status=unavailable`，含 requestId；不可用时建议至少 1 秒后重试。 |
 | `POST` | `/api/auth/login` | 登录并写入安全会话 Cookie；有登录频率限制。 |
 | `GET` | `/api/auth/session` | 恢复当前会话和用户上下文。 |
 | `POST` | `/api/auth/logout` | 退出并清除会话 Cookie。 |

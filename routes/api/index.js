@@ -36,6 +36,7 @@ const {
 const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
+const { getReadiness } = require("../../services/readiness.service");
 const {
   serialize,
   getAuthContext,
@@ -186,6 +187,21 @@ function authPayload(auth, csrfToken) {
 router.get("/health", (req, res) => {
   res.json({ data: { status: "ok" }, requestId: req.requestId });
 });
+
+/**
+ * 部署平台可匿名探测 BFF 是否能访问内部 Parse；不暴露数据库、租户或内部地址。
+ * @param {import("express").Request} req 带 requestId 的 GET 请求，无用户参数或认证要求。
+ * @param {import("express").Response} res 返回 200 ready 或 503 unavailable 的统一响应。
+ * @returns {Promise<void>} 执行限时只读探测，不改变任何业务数据；失败仅返回不可用状态。
+ */
+router.get("/readiness", asyncHandler(async (req, res) => {
+  const ready = await getReadiness();
+  if (!ready) res.set("Retry-After", "1");
+  res.status(ready ? 200 : 503).json({
+    data: { status: ready ? "ready" : "unavailable" },
+    requestId: req.requestId,
+  });
+}));
 
 router.post(
   "/auth/login",

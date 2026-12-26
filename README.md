@@ -56,7 +56,7 @@ npm run seed:initial
 
 本地开发环境（`NODE_ENV=development`）允许使用便于测试的短密码，重复执行初始化会同步该配置密码；非本地环境仍要求至少 12 位密码，且不会重置已有账号密码。`.env` 仅供本机使用，禁止提交或部署到生产环境。
 
-公共 BFF 默认监听 `http://localhost:3000`，健康检查为 `GET /healthz`。Parse Server 默认监听 `127.0.0.1:1337`，严禁直接发布该端口或把 Dashboard 暴露在业务域名下。
+公共 BFF 默认监听 `http://localhost:3000`，健康检查为 `GET /healthz`（仅 BFF 进程存活）；`GET /api/readiness` 可判断内部 Parse 是否就绪，适合部署平台 readiness probe。Parse Server 默认监听 `127.0.0.1:1337`，严禁直接发布该端口或把 Dashboard 暴露在业务域名下。
 
 ## 环境变量
 
@@ -88,11 +88,16 @@ npm run seed:initial
 
 ONLYOFFICE 的浏览器地址必须能被前端访问，BFF 地址必须能访问 Office 服务，Office 服务还必须能访问 BFF 的 `/api/collab/office/files/:documentId` 和回调地址。任何数据库 URI、内部地址和 JWT 密钥都不能放入前端配置。
 
+## 安全依赖维护
+
+锁文件固定已修复已知安全公告的 Axios 1.x、fast-xml-parser 5.x 以及 MongoDB 7.x、ws 8.x、websocket-driver、node-forge 与 semver 的传递版本。后端生产架构使用 PostgreSQL；MongoDB 是 Parse Server 的传递依赖，不代表启用了 MongoDB。保留 Parse Server 9.x，不使用 `npm audit fix --force` 降级；更新锁文件后运行 `npm ci`、`npm run audit:prod`、`npm run test:http` 与 `npm run test:regression`，并在实际部署前运行隔离数据库/业务回归。
+
 ## API 概览
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/healthz` | 公共健康检查。 |
+| `GET` | `/healthz`、`/api/health` | 公共存活检查，BFF 能响应时返回 200。 |
+| `GET` | `/api/readiness` | 公共就绪检查：内部 Parse 健康返回 200 / ready，否则 503 / unavailable；不返回内部地址和详情。 |
 | `POST` | `/api/auth/login` | 登录并建立会话。 |
 | `GET` | `/api/auth/session` | 恢复会话。 |
 | `POST` | `/api/auth/logout` | 退出登录。 |
@@ -151,6 +156,8 @@ admin_server/
 ```powershell
 npm run check
 npm run security:check
+npm run test:http
+npm run test:regression
 npm run audit:prod
 npm run test:collab
 npm run test:collab-browser

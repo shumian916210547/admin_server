@@ -45,11 +45,13 @@ function isAllowedOrigin(req, origin) {
  */
 function originGuard(req, res, next) {
   const origin = req.get("origin");
+  // 没有 Origin 的响应同样可能被代理缓存，合并而不覆盖已有 Vary 字段。
+  res.vary("Origin");
   if (!isAllowedOrigin(req, origin)) return next(forbidden("This origin is not allowed"));
 
   if (origin) {
     res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Expose-Headers", "X-Request-Id");
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, X-Request-Id");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
