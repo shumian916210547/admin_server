@@ -120,6 +120,7 @@ async function main() {
     assert.equal(describeDevice("iPad like Mac OS X FxiOS/112 Mobile Safari/604.1"), "移动端 · iOS · Firefox");
     assert.equal(describeDevice("Android Chrome/129.0 EdgA/129.0 user-sentinel"), "移动端 · Android · Edge");
     await assertError(await fetch(url + "/api/organization/member-review"), 401, "UNAUTHORIZED");
+    await assertError(await fetch(url + "/api/positions/example/preview", { method: "POST" }), 401, "UNAUTHORIZED");
     const secret = "body-redaction-sentinel";
     const malformed = await fetch(url + "/api/auth/login", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: `{"password":"${secret}" invalid}`,
