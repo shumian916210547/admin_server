@@ -113,6 +113,12 @@ async function main() {
     await assertError(await fetch(url + "/api/health", { headers: { Origin: "https://untrusted.invalid" } }), 403, "FORBIDDEN");
     await assertError(await fetch(url + "/api/auth/session"), 401, "UNAUTHORIZED");
 
+    await assertError(await fetch(url + "/api/account/sessions"), 401, "UNAUTHORIZED");
+    await assertError(await fetch(url + "/api/account/sessions/revoke", { method: "POST", headers: { Origin: origin } }), 401, "UNAUTHORIZED");
+    const { describeDevice } = require("../services/admin-session.service");
+    assert.equal(describeDevice("iPhone like Mac OS X CriOS/120.0 Mobile Safari/604.1"), "移动端 · iOS · Chrome");
+    assert.equal(describeDevice("iPad like Mac OS X FxiOS/112 Mobile Safari/604.1"), "移动端 · iOS · Firefox");
+    assert.equal(describeDevice("Android Chrome/129.0 EdgA/129.0 user-sentinel"), "移动端 · Android · Edge");
     const secret = "body-redaction-sentinel";
     const malformed = await fetch(url + "/api/auth/login", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: `{"password":"${secret}" invalid}`,

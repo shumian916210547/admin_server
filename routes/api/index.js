@@ -11,6 +11,8 @@ const { config } = require("../../config/env");
 const { createSession, setSessionCookie, clearSessionCookie } = require("../../services/auth.service");
 const { getDashboardOverview, recordLoginActivity } = require("../../services/dashboard.service");
 const {
+  listPersonalSessions,
+  revokePersonalSessions,
   registerAdminSession,
   revokeCurrentAdminSession,
   listOnlineMemberSessions,
@@ -330,6 +332,27 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * 读取本人有效设备，忽略客户端身份参数，不改变授权。
+ * @param {import("express").Request} req 已登录的 BFF 请求。
+ * @param {import("express").Response} res 返回设备摘要和是否存在更多会话，失败走统一错误处理。
+ * @returns {Promise<void>} 发送 JSON。
+ */
+router.get("/account/sessions", asyncHandler(async (req, res) => {
+  res.json({ data: await listPersonalSessions(req.auth), requestId: req.requestId });
+}));
+
+/**
+ * 主动退出本人选中的其他设备，保留当前会话。
+ * @param {import("express").Request} req 已认证且通过 CSRF 的请求，body.objectIds 为已确认的会话记录 ID 数组。
+ * @param {import("express").Response} res 返回撤销数量，输入非法、越权或写入失败交给统一错误处理。
+ * @returns {Promise<void>} 写入撤销时间后发送 JSON。
+ */
+router.post("/account/sessions/revoke", csrfGuard, asyncHandler(async (req, res) => {
+  res.json({ data: await revokePersonalSessions(req.auth, req.body?.objectIds), requestId: req.requestId });
+}));
+
 
 router.get(
   "/collab/documents",
