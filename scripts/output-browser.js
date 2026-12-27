@@ -1,0 +1,110 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+
+/**
+ * @param {object} ui 合成台账、只读操作员、当前视口和首用交互助手。
+ * @returns {Promise<void>} 在只读授权内下载和回读三个文件，不修改业务行。
+ */
+async function handover({ page, width, button, dialog, click, fill }) {
+  /** @param {string} format 交接格式。 @returns {Promise<void>} 从业务页打开并选择两条。 */
+  async function open(format) {
+    await click(button("导出"));
+    await fill(dialog().getByPlaceholder("在勾选的列中查找记录"), "待复核");
+    await dialog().getByText("匹配 2 条").waitFor();
+    await click(dialog().getByText("所属组织", { exact: true }).first());
+    await click(button("选择全部匹配", dialog()));
+    await dialog().getByText(/已选择 2 条/).waitFor();
+    await click(dialog().getByText(/交接设置/));
+    await dialog().getByLabel("输出格式").selectOption(format);
+  }
+  /** @returns {Promise<string>} 捕获实际下载内容。 */
+  async function receive() {
+    const file = page.waitForEvent("download");
+    await click(button("确认", dialog()));
+    const content = await fs.readFile(await (await file).path(), "utf8");
+    await dialog().waitFor({ state: "hidden" });
+    return content;
+  }
+  await open("json");
+  await fill(dialog().getByLabel("stock输出标题"), "可用量");
+  await dialog().getByLabel("遮盖name").check();
+  await dialog().getByText("****", { exact: true }).first().waitFor();
+  assert(await dialog().evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+  if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `output-${width}.png`) });
+  const raw = await receive();
+  assert(!/垫片|螺母|支架|公司|organization|objectId|company/.test(raw));
+  const result = JSON.parse(raw);
+  assert.equal(result.format, "ledger-values-v1");
+  const stock = result.columns.findIndex((col) => col.title === "可用量");
+  const date = result.columns.findIndex((col) => col.type === "Date");
+  assert.deepEqual(result.rows.map((item) => item[stock]).sort(), [0, 3]);
+  assert(result.rows.every((item) => item.includes("****") && item[date].endsWith("Z")));
+  await open("checklist");
+  const text = await receive();
+  assert(text.includes("螺母") && text.includes("垫片") && !text.includes("支架"));
+  assert.equal(text.match(/实核/g).length, 2);
+  await open("csv");
+  await fill(dialog().getByLabel("name输出标题"), "=名称");
+  const csv = await receive();
+  assert(csv.includes("'=名称") && !csv.includes("支架") && csv.split("\r\n").length === 3);
+  console.log("PASS 只读授权下交接设置与实文件，JSON 保留 0 和 ISO 时间、别名和遮盖不泄露原值，清点单两行，CSV 公式标题已转义");
+}
+
+/**
+ * @param {object} page 临时管理员的真实浏览器页。
+ * @param {Function} update 隔离集群受控变更一行的异步回调。
+ * @returns {Promise<void>} 在既有 501 条测试行上实测预览上限、选择、复验分段、原行变更阻断。
+ */
+async function scale(page, update) {
+  await page.goto(process.env.PUBLIC_ORIGIN + "/business/rows");
+  const form = page.locator(".common-table__filters");
+  await form.getByPlaceholder("请输入名称", { exact: true }).fill("核对容量");
+  await form.getByRole("button", { name: "查询", exact: true }).click();
+  await page.getByText(/共\s*501\s*条/).first().waitFor();
+  const panel = page.locator(".el-dialog:visible");
+  /** @returns {Promise<void>} 等待完整列表到达，不跳过网络。 */
+  async function open() {
+    await form.getByRole("button", { name: "导出", exact: true }).click();
+    await panel.getByText("本次查询全部页", { exact: true }).click();
+    await panel.getByText(/已加载 501 条/).waitFor();
+    assert.equal(await panel.locator(".el-table__row").count(), 50);
+    await panel.getByRole("button", { name: "选择全部匹配" }).click();
+    await panel.getByText(/已选择 501 条/).waitFor();
+  }
+  await open();
+  await panel.getByRole("button", { name: "下一段" }).click();
+  await panel.getByText("预览 2 / 11").waitFor();
+  await panel.locator(".el-table__body-wrapper .el-checkbox").first().click();
+  await panel.getByText(/已选择 500 条/).waitFor();
+  await panel.getByRole("button", { name: "选择全部匹配" }).click();
+  const batches = [];
+  /** @param {object} req 真实浏览器请求。 @returns {void} 只记录分段行数。 */
+  function count(req) {
+    if (req.url().endsWith("/api/data/query") && req.postDataJSON().exportColumns) batches.push(req.postDataJSON().limit);
+  }
+  page.on("request", count);
+  const download = page.waitForEvent("download");
+  await panel.getByRole("button", { name: "确认", exact: true }).click();
+  const csv = await fs.readFile(await (await download).path(), "utf8");
+  assert.equal(csv.split("\r\n").length, 502);
+  assert.deepEqual(batches, [500, 1]);
+  page.off("request", count);
+  await panel.waitFor({ state: "hidden" });
+  await open();
+  await update();
+  const unexpected = [];
+  /** @param {object} file 不应生成的文件。 @returns {void} 捕捉误下载。 */
+  const collect = (file) => unexpected.push(file);
+  page.on("download", collect);
+  await panel.getByRole("button", { name: "确认", exact: true }).click();
+  await panel.getByText(/记录、展示列或授权已变化/).waitFor();
+  assert.equal(await panel.locator(".el-table__row").count(), 0);
+  assert.equal(unexpected.length, 0);
+  page.off("download", collect);
+  await panel.getByRole("button", { name: "取消", exact: true }).click();
+  await panel.waitFor({ state: "hidden" });
+  console.log("PASS 501 行实表预览 50 行、跨段选择、500+1 复验完整文件 501 行，提交前更新阻止整批下载");
+}
+module.exports = { handover, scale };

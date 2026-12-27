@@ -61,7 +61,7 @@ async function installFixtures(page, appearance = "light") {
       let rows = keyword === "slow" || keyword === "fast" ? [{ ...state.rows[0], name: `${keyword} result` }]
         : state.rows.filter((row) => row.name.includes(keyword));
       const id = input.filters.find((item) => item.field === "objectId")?.value;
-      if (id) rows = rows.filter((row) => row.objectId === id);
+      if (id) rows = rows.filter((row) => Array.isArray(id) ? id.includes(row.objectId) : row.objectId === id);
       return respond({ data: rows.slice(input.skip || 0, (input.skip || 0) + (input.limit || 500)), count: rows.length });
     }
     if (pathname.startsWith("/api/data/")) {

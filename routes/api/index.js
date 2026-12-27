@@ -1063,7 +1063,11 @@ router.post(
   "/data/query",
   csrfGuard,
   asyncHandler(async (req, res) => {
-    const result = await queryRecords(req.auth, req.body);
+    // 业务行导出前的窄投影复核与普通查询共用认证和 CSRF。
+    const checking = req.body?.exportColumns !== undefined;
+    const result = checking ? await require("../../services/export-check.service").verifySelection(req.auth, req.body)
+      : await queryRecords(req.auth, req.body);
+    if (checking) res.set("Cache-Control", "no-store");
     res.json({ data: result, requestId: req.requestId });
   })
 );
