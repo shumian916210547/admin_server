@@ -895,6 +895,19 @@ module.exports = async function firstUse(browser) {
       assert.equal(await details.getByText("支架", { exact: true }).count(), 0);
       await press("Escape");
       await details.waitFor({ state: "hidden" });
+      if (process.env.ADMIN_TEST_DETAILS === "1") {
+        await click(button("查看 2 行", openRows));
+        await require("./drill-browser")({ page, details, width });
+        await press("Escape");
+        await details.waitFor({ state: "hidden" });
+        await click(button("查看 2 行", openRows));
+        await details.getByText("本组匹配 2 / 2 行", {exact:true}).waitFor();
+        assert.equal(await details.getByLabel("检索本组明细").inputValue(), "");
+        assert.equal(await details.getByLabel("明细排序").inputValue(), "-1");
+        await press("Escape");
+        await details.waitFor({ state: "hidden" });
+        console.log("PASS 来源仅限本组，按库存排序保留行号，零值小计与无匹配可区分，未再取数且重开清理",width);
+      }
       await click(button("交叉表", panel));
       await panel.getByLabel("分组字段").selectOption({ label: "名称" });
       await panel.getByLabel("列维度").selectOption({ label: "状态" });
