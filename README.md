@@ -625,6 +625,14 @@ POST /api/account/desk 的 taskBatch 指令沿用企业、本人、页面范围�
 
 2026-12-27 PST。登录和刷新概览不会触发天气、设备定位、IP 城市或地图请求。选择位置来源后点「查询天气」，仅本次使用指定方式，失败不自动切换。默认城市只使用配置，设备或 IP 返回的坐标取到小数点后两位才发送给天气服务，仍可能指向较小区域。服务方可见访问 IP。设备权限由浏览器管理，清除结果或取消不能收回已经发出的请求。观测时间按来源当地时间标注。
 
+**示例服务的使用限制**（2026-12-27 PST 查阅）。[Open-Meteo Free API](https://open-meteo.com/en/terms) 仅限非商业用途。[ipapi.co 免费试用](https://ipapi.co/pricing/) 仅供测试与开发，不可用于生产。上线前重新核对服务条款、数据处理、网络出口及配额。无密钥访问不代表获得商业授权。
+
+未选定合规供应商时，请在 Web 的 `config.js` 中显式设置 `weather.enabled`、`weather.allowIp`、`weather.allowDevice` 和 `mapEnabled` 为布尔值 `false`。保留站点自身的同源 API 设置。需要服务时，逐项启用已批准的端点或经批准的受控网关，并在服务端保管供应商密钥。浏览器中公开的 `config.js`、打包代码和 URL 都不得含服务端密钥。网关仍须满足上游使用条款。
+
+这些开关适用于 Web #89 起的主干。Web v0.13.0 及更早版本没有这套保护，可能自动发起请求。升级前和回退时请在网络出口限制外连，旧标签页也应纳入检查。
+
+[关闭外部服务的 Web 示例](https://github.com/shumian916210547/vue_admin/blob/master/docs/config.restricted.example.js) 供比对。将审核后的配置作为站点 `/config.js` 发布，保留自有设置。用新浏览器确认该文件返回 200 且未沿用缓存，检查从登录、刷新概览到打开业务表和导出过程中没有外部天气、定位或地图请求。
+
 企业可在 Web 的 config.js 设 weather.enabled 或 mapEnabled 为 false 关闭相应卡片，或只关闭 weather.allowDevice、weather.allowIp 以限制位置来源。天气端点只支持公开 HTTPS 或同源 HTTP，不携带登录凭据和来源页，不跟随重定向。原来依赖认证或跳转的网关应调整。界面开关不能替代网络出口管控。使用「加载地图」才会按配置访问高德，需自行审查第三方脚本和密钥范围。
 
 兼容原 BFF 和未提供新增开关的配置，无迁移。回退旧 Web 前注意其会自动尝试定位和天气。ADMIN_TEST_WEATHER=1 用真实浏览器、合成坐标和拦截的外部天气样本验证，不以此证明实际供应商可用性。
@@ -663,3 +671,6 @@ GET /api/organization/overview?layout=directory 只读本企业平铺组织。�
 2026-12-27 PST。管理员先选定组织，点击「核对组织引用」。范围包括本企业直属下级、按主组织或多选关联去重的成员、显式组织数据范围，含停用成员。两类人数可重叠。若仍有这些引用，业务指针标记为尚未检查，先处理明确阻塞项再复查。均为零时只显示业务指针是否存在，不返回表名、字段名或业务明细。仅覆盖现有组织引用规则，不能识别自由文本或外部系统依赖。
 
 GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统管理员，按账号与企业每分钟 24 次，不缓存。原 DELETE 仍单独验证管理员、CSRF、当前企业、下级、成员和业务引用，不采信预检回执。检查与实际删除之间没有跨表事务保证，操作前应暂停并发配置并备份。删除结果未知时先刷新，禁止凭旧列表重发。原 API 不提供只读核对，先升级 API，无迁移。ADMIN_TEST_ORG_GUARD=1 仅在隔离集群合成组织中验证。
+
+
+配套主干验收可在构建相邻 Web 后，运行 `ADMIN_TEST_WEATHER=off ADMIN_TEST_QUERY=1 npm run test:integration`。临时同源站点直接提供 Web 手册的关闭示例，阻断并统计跨源 HTTP 请求与设备定位尝试，验证真实登录、首页恢复、业务表检索和 CSV。与 `ADMIN_TEST_WEATHER=1` 的合成天气交互场景分开运行。
