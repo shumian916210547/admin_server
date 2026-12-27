@@ -66,7 +66,7 @@ async function listen(server, port) {
  * @param {object} client 必填，包含 cookie/csrf 的测试客户端，允许空对象。
  * @param {string} target 必填，/api 开头的路径。
  * @param {{method?: string, body?: object, form?: FormData, csrf?: boolean, origin?: string}} [options] 可选，HTTP 参数。
- * @returns {Promise<{status: number, data: any, code?: string, response: Response}>} 响应及业务数据；网络错误继续抛出。
+ * @returns {Promise<{status: number, data: any, code?: string, errorMessage?: string, response: Response}>} 响应及业务数据；网络错误继续抛出。
  */
 async function api(client, target, options = {}) {
   const method = options.method || "GET";
@@ -80,7 +80,7 @@ async function api(client, target, options = {}) {
   const cookie = response.headers.getSetCookie?.().filter((value) => value.startsWith(`${process.env.AUTH_COOKIE_NAME}=`)).at(-1);
   if (cookie) client.cookie = cookie.split(";", 1)[0];
   const json = response.headers.get("content-type")?.includes("application/json") ? await response.json() : null;
-  return { status: response.status, data: json?.data, code: json?.error?.code, response };
+  return { errorMessage: json?.error?.message, status: response.status, data: json?.data, code: json?.error?.code, response };
 }
 
 /** @param {string} username 必填，随机测试账号。 @param {string} password 必填，随机测试密码。 @returns {Promise<object>} 真实登录的内存会话；不输出凭据。 */
@@ -2284,6 +2284,7 @@ async function main() {
     if (process.env.ADMIN_TEST_ROSTER === "1") await require("./roster-browser")({ admin, api, other, page, login });
     if (process.env.ADMIN_TEST_DIAGNOSTICS === "1") await require("./schema-health-browser")({page,api,admin,other});
     if (process.env.ADMIN_TEST_ORG_DIRECTORY === "1") await require("./organization-browser")({ admin, other, page, api });
+    if (process.env.ADMIN_TEST_ORG_GUARD === "1") await require("./organization-guard-browser")({ admin, other, page, api, login });
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);

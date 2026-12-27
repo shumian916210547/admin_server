@@ -26,6 +26,7 @@ const {
   createOrganization,
   updateOrganization,
   deleteOrganization,
+  inspectDependencies,
   createOrganizationMember,
   updateOrganizationMember,
   getMemberSnapshot,
@@ -951,6 +952,20 @@ router.put(
     res.json({ data: organization, requestId: req.requestId });
   })
 );
+
+/**
+ * @param {import("express").Request} req 认证企业管理员与 params.organizationId，按用户及企业限制频率。
+ * @param {import("express").Response} res 返回禁止缓存的引用汇总，无成员标识与业务详情。
+ * @returns {Promise<void>} 只读取，失败交给统一错误处理。
+ */
+router.get("/organization/nodes/:organizationId/dependencies", rateLimit({
+  windowMs: 60_000, limit: 24, keyGenerator: (req) => req.auth.companyId + ":" + req.auth.userId,
+  standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "ORG_CHECK_BUSY", message: "请稍后再试" } },
+}), asyncHandler(async (req, res) => {
+  const result = await inspectDependencies(req.auth, req.params.organizationId);
+  res.set("Cache-Control", "no-store").json({ data: result, requestId: req.requestId });
+}));
 
 router.delete(
   "/organization/nodes/:organizationId",
