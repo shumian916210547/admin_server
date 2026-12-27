@@ -172,7 +172,13 @@ module.exports = async function firstUse(browser) {
       await dialog().waitFor({ state: "hidden" });
       console.log("PASS 已有表复制排除系统及组织字段，重名检查且不改写原表");
     }
-    await navigate("/system/module");
+    const guided = process.env.ADMIN_TEST_SETUP === "1";
+    if (guided) {
+      const row = page.locator(".schema-page__table .el-table__row").filter({ hasText: "MaterialLedger" }).first();
+      await click(button("引导开通", row));
+      await page.waitForURL(origin + "/system/module");
+      await page.getByRole("region", { name: "业务页开通引导" }).getByText(/物料台账/).first().waitFor();
+    } else await navigate("/system/module");
     await click(button("新建"));
     await fill(field("名称").locator("input"), "存货作业");
     await fill(field("路径").locator("input"), "inventory");
@@ -181,7 +187,11 @@ module.exports = async function firstUse(browser) {
     await page.reload();
     await page.getByText("存货作业", { exact: true }).first().waitFor();
     measure("挂载菜单并刷新");
-    await navigate("/system/position");
+    if (guided) {
+      await page.locator(".setup__head").getByText("/inventory/MaterialLedger", { exact: true }).waitFor();
+      await click(button("分配岗位"));
+      await page.waitForURL(origin + "/system/position");
+    } else await navigate("/system/position");
     for (const [role, target] of [["库存只读", "物料台账"], ["未分配台账", "首页"]]) {
       await click(button("新增岗位"));
       await fill(dialog().getByPlaceholder("例如：区域运营专员"), role);
@@ -190,7 +200,10 @@ module.exports = async function firstUse(browser) {
       await submit("保存");
       measure("分配" + role);
     }
-    await navigate("/system/member");
+    if (guided) {
+      await click(button("开通成员"));
+      await page.waitForURL(origin + "/system/member");
+    } else await navigate("/system/member");
     for (const [role, name] of [["库存只读", "ledger-reader"], ["未分配台账", "ledger-other"]]) {
       await click(button("新增成员"));
       await fill(field("登录账号").locator("input"), name);
@@ -204,6 +217,27 @@ module.exports = async function firstUse(browser) {
       }
       await submit("保存");
       measure("新增" + role + "成员");
+    }
+    if (guided) {
+      for (const [account, ready] of [["ledger-reader", true], ["ledger-other", false]]) {
+        const row = page.locator(".member-page .el-table__row").filter({ hasText: account }).first();
+        await click(button("访问诊断", row));
+        await dialog().getByText(ready ? "基本访问条件具备" : "访问条件未满足", { exact: true }).waitFor();
+        await dialog().getByText(ready ? "查看 · 允许" : "查看 · 未授权", { exact: true }).waitFor();
+        for (const action of ["新增", "编辑", "删除"]) await dialog().getByText(action + " · 未授权", { exact: true }).waitFor();
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        await page.locator(".el-message:visible").first().waitFor({ state: "hidden" });
+        assert.equal(await page.locator(".el-notification:visible").count(), 0);
+        if (ready && process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `setup-${width}.png`) });
+        await press("Escape");
+        await dialog().waitFor({ state: "hidden" });
+      }
+      await click(button("结束引导"));
+      await page.locator(".setup").waitFor({ state: "hidden" });
+      await page.reload();
+      await button("新增成员").waitFor();
+      assert.equal(await page.locator(".setup").count(), 0);
+      measure("独立验证两名成员配置并结束引导");
     }
     const target = "/inventory/MaterialLedger";
     await navigate(target);

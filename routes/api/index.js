@@ -40,6 +40,7 @@ const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
+const { setup } = require("../../services/setup.service");
 const { intake } = require("../../services/intake.service");
 const { analyze } = require("../../services/analysis.service");
 const { getReadiness } = require("../../services/readiness.service");
@@ -337,6 +338,18 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * 仅企业管理员可操作本人的开通进度与只读诊断。
+ * @param {import("express").Request} req 已认证并校验 CSRF，操作和参数见 setup。
+ * @param {import("express").Response} res 不缓存。 @returns {Promise<void>} 预期错误交统一处理中间件。
+ */
+router.post("/account/setup", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 60, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "SETUP_BUSY", message: "请稍后再试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await setup(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * 通过受保护入口处理导入与质量检查，按当前企业和用户限流。

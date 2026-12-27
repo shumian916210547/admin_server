@@ -420,7 +420,7 @@ async function verifyDynamicQuery(admin, other, page) {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
-  if ((process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
+  if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
   if (process.env.ADMIN_TEST_ANALYSIS === "1") {
     // 仅在隔离集群填充，先核对恰好 500 条，再验证 501 条不会返回截断结果。
     const data = { className, columns: ["amount"], filters: [{ field: "name", operator: "equalTo", value: "核对容量" }] };
@@ -577,6 +577,37 @@ async function verifyViews(admin, other, page, company, route) {
   const username = `reader-${crypto.randomUUID()}`;
   const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
   const reader = await login(username, password);
+  if (process.env.ADMIN_TEST_SETUP === "1") {
+    const send = (client, action, values = {}, csrf = true) => api(client, "/api/account/setup", {
+      method: "POST", csrf, body: { ...values, action },
+    });
+    const start = { revision: 0, className: "PublishRegression" };
+    assert.equal((await send({}, "read")).status, 401);
+    assert.equal((await send(reader, "read")).status, 403);
+    assert.equal((await send(admin, "start", start, false)).status, 403);
+    assert.equal((await send(other, "start", start)).status, 404);
+    assert.equal((await send(admin, "start", { ...start, className: "_User" })).status, 403);
+    const saved = await send(admin, "start", start);
+    assert.equal(saved.data.page.path, "/business/rows");
+    assert.equal((await send(admin, "start", start)).status, 409);
+    assert.equal((await send(other, "read")).data.page, undefined);
+    assert.deepEqual((await send(admin, "read")).data, saved.data);
+    const member = { revision: 1, memberId: account.id };
+    const foreign = (await api(other, "/api/auth/session")).data.user.objectId;
+    assert.equal((await send(admin, "diagnose", { ...member, memberId: foreign })).status, 404);
+    assert.equal((await send(reader, "diagnose", member)).status, 403);
+    assert.equal((await send(admin, "diagnose", { ...member, revision: 0 })).status, 400);
+    const checked = (await send(admin, "diagnose", member)).data.result;
+    assert.deepEqual(checked, { listed: true, ready: true, areas: null, actions: { query: true, insert: false, edit: false, remove: false } });
+    await account.save({ frozenUntil: new Date(Date.now() + 60000) }, master);
+    assert.equal((await send(admin, "diagnose", member)).data.result.blocked, "成员处于冻结期");
+    await account.save({ frozenUntil: new Date(0), isDelete: true }, master);
+    assert.equal((await send(admin, "diagnose", member)).data.result.blocked, "成员已停用");
+    await account.save({ isDelete: false }, master);
+    assert.equal((await send(admin, "finish", { revision: 1 })).status, 200);
+    assert.equal((await send(admin, "read")).data.page, undefined);
+    console.log("PASS 引导恢复、管理员限制、跨租户、CSRF、版本冲突、诊断权限、冻结、停用和结束");
+  }
   if (process.env.ADMIN_TEST_INTAKE === "1") await verifyIntake(admin, other, reader);
   if (process.env.ADMIN_TEST_GOVERNANCE === "1") {
     const context = await browser.newContext({ storageState: await page.context().storageState(), reducedMotion: "reduce", serviceWorkers: "block" });
@@ -1075,7 +1106,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
-    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);
