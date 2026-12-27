@@ -1258,11 +1258,13 @@ async function verifyViews(admin, other, page, company, route) {
   assert.deepEqual(results.map((item) => item.status).sort(), [200, 409]);
   assert.equal((await api(reader, endpoint)).data.items.length, 1);
   assert.equal((await api(admin, endpoint)).data.items.length, 0);
+  let taskId;
   if (process.env.ADMIN_TEST_DESK === "1") {
     const task = { title: "权限测试", priority: "normal", due: "", page: route.id };
     const added = await api(reader, "/api/account/desk", { method: "POST", body: { action: "add", revision: 0, task } });
     assert.equal(added.status, 200);
     assert.equal(added.data.tasks.length, 1);
+    taskId = added.data.tasks[0].id;
     assert.equal((await api(admin, "/api/account/desk")).data.tasks.length, 0);
   }
   account.unset("role");
@@ -1297,6 +1299,15 @@ async function verifyViews(admin, other, page, company, route) {
     const restricted = await api(reader, "/api/account/desk");
     assert.deepEqual(restricted.data.tasks, []);
     assert.deepEqual(restricted.data.pages, []);
+    if (process.env.ADMIN_TEST_PLANNING === "1") {
+      assert(taskId);
+      for (const action of ["settle","reschedule"]) {
+        assert.equal((await api(reader, "/api/account/desk", { method: "POST", body: {
+          action, revision: restricted.data.revision, rows: [{ id: taskId, due: "2028-01-11" }],
+        } })).status, 404);
+      }
+      console.log("PASS 撤岗后原会话不能改期或结清不可见待办");
+    }
     console.log("PASS 工作台同租户用户隔离和撤权后关联事项隐藏");
   }
   assert.equal((await api(reader, endpoint)).status, 403);
@@ -1553,6 +1564,9 @@ async function verifyDesk(admin, other, page) {
   assert.equal(end.tracking, false);
   assert.deepEqual(end.recent, []);
   assert.deepEqual(end.tasks, []);
+  if (process.env.ADMIN_TEST_PLANNING === "1") {
+    await require("./planning-check")({ admin, other, api, page, desk, url, end, pageId });
+  }
   console.log("PASS 工作台键盘与窄屏检索、固定置顶、跨租户、版本冲突、关联待办、逾期、同步与清空");
 }
 

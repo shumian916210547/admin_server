@@ -445,10 +445,14 @@ router.get("/account/desk", asyncHandler(async (req, res) => {
 }));
 
 /**
- * @param {import("express").Request} req 已认证且校验 CSRF，body 是带 revision 的单项操作。
+ * @param {import("express").Request} req 已认证且校验 CSRF，body 是带 revision 的命令。批量排期按企业和本人限制为每分钟 45 次，保留原单项入口。
  * @param {import("express").Response} res 仅返回过滤后的本人数据。 @returns {Promise<void>} 版本冲突或权限错误不写入。
  */
-router.post("/account/desk", csrfGuard, asyncHandler(async (req, res) => {
+router.post("/account/desk", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 45, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  skip: (req) => !["series", "reschedule", "settle"].includes(req.body?.action),
+  message: { error: { code: "PLANNING_BUSY", message: "排期操作频繁，请稍后重试" } },
+}), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "no-store").json({ data: await desk(req.auth, req.body || {}), requestId: req.requestId });
 }));
 

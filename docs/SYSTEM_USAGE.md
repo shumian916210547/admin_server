@@ -787,3 +787,13 @@ Web 与 API 需配套升级。管理员先在隔离环境验证备份可恢复�
 使用相邻配套 Web 的构建及隔离测试环境。`ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_DIAGNOSIS=1 npm run test:integration` 验证十个合成样本的真实查询、单元格长文末尾搜索、拼写与字符检查、缺项和离群来源。包含既有的 500 行及 1 MiB 快照上限验收。
 
 另用 `ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_WIDTH=390 npm run test:integration` 与 1440 宽度验证三条台账、贡献排序、筛选下载、只读取库存列和第二浏览器中的权限范围。不要同时开启另行插入样本的导入场景，以免改变三条台账的断言。旧版 Web 使用原有回归路径，升级时同步更新验收脚本。
+
+### 个人排期
+
+`GET /api/account/desk` 返回 `planning: true` 后，配套 Web 在首页展示「个人排期」。按本人工作台当前 `revision` 提交，标题最多 72 个 UTF-16 码元，禁止控制字符和孤立代理项。排期使用 1000 至 9999 年的公历 YYYY-MM-DD。原有单条编辑仍接受旧的四位年格式。工作台总量 60 项，包括已完成和当前不可见项。
+
+- `series` 使用单条待办的 `task` 和递增、不重复的 `dates` 数组（2–12 个日期），`task.due` 必须与第一天一致。
+- `reschedule` 传 `rows`，每项带 `id` 和不同于原值的 `due`。按整体结果检查同页同名同日冲突。`settle` 仅需各项 `id`。两者接受 1–20 个不同、本人可见且未完成的事项，服务端重新核对。
+- 三种命令合计每个进程每企业每人每分钟 45 次，超限稍后再试。无效批次、不可用关联、过期版本均不提交部分结果。冲突后重新读取再选择。移动端可按天、未排期或标题核对，下载的日历是本机副本，不会随撤权或改期而自动变更。
+
+使用配套 Web 构建和隔离环境运行 `ADMIN_TEST_DESK=1 ADMIN_TEST_VIEWS=1 ADMIN_TEST_PLANNING=1 npm run test:integration`。覆盖两个企业、同企另一用户、撤岗和 CSRF、临界值、冲突、390 与 1440 像素浏览器和真实下载。先升级 API，新客户端在旧服务不显示排期。无新增迁移，回退优先还原客户端，再还原 API，保留已有工作区和按常规流程完成的备份。旧版仍把排期显示为单条事项，回退时暂停并发编辑。
