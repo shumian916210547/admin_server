@@ -580,7 +580,46 @@ async function verifyDynamicQuery(admin, other, page) {
     const endpoint = "/api/data/analysis/snapshot";
     const batch = Array.from({ length: 500 }, (_, amount) => new Parse.Object(className).set({ company, name: "核对容量", amount }));
     await Parse.Object.saveAll(batch, { ...master, batchSize: 50 });
-    const complete = await api(admin, endpoint, { method: "POST", body: data });
+    /**
+     * @param {string} label 探针场景。 @param {boolean} capped 模拟显式配置 Parse 返回上限的保护分支。
+     * @returns {Promise<object>} 保留实际权限和数据库调用，统计目标表 SDK 的方法与限制值，异常时恢复环境。
+     */
+    async function measuredRead(label, capped = false) {
+      const before = process.env.PARSE_SERVER_MAX_LIMIT;
+      const observed = { find: 0, count: 0, limit: 0 };
+      const original = {};
+      if (capped) process.env.PARSE_SERVER_MAX_LIMIT = "500";
+      try {
+        for (const key of ["find", "count"]) {
+          original[key] = Parse.Query.prototype[key];
+          /** @param {...unknown} args 实际 SDK 实参。 @returns {Promise<unknown>} 原始结果或原始异常。 */
+          Parse.Query.prototype[key] = function (...args) {
+            if (this.className === className) {
+              observed[key]++;
+              if (key === "find") observed.limit = this.toJSON().limit;
+            }
+            return original[key].apply(this, args);
+          };
+        }
+        const result = await api(admin, endpoint, { method: "POST", body: data });
+        console.log("MEASURE 核对业务表", label, JSON.stringify(observed));
+        assert.deepEqual(observed, capped || before !== undefined
+          ? { find: 1, count: 1, limit: 500 } : { find: 1, count: 0, limit: 501 });
+        return result;
+      } finally {
+        Object.assign(Parse.Query.prototype, original);
+        if (before === undefined) delete process.env.PARSE_SERVER_MAX_LIMIT;
+        else process.env.PARSE_SERVER_MAX_LIMIT = before;
+      }
+    }
+    const ordinary = await api(admin, "/api/data/query", { method: "POST", body: {
+      className, filters: data.filters, complete: true, limit: 10,
+    } });
+    assert.equal(ordinary.status, 200);
+    assert.equal(ordinary.data.count, 500);
+    assert.equal(ordinary.data.data.length, 10);
+    console.log("PASS 通用查询伪造 complete 仍按页只取 10 条及真实总数 500");
+    const complete = await measuredRead("500 行");
     assert.equal(complete.status, 200);
     assert.equal(complete.data.rows.length, 500);
     if (process.env.ADMIN_TEST_REVISION === "1") {
@@ -591,7 +630,8 @@ async function verifyDynamicQuery(admin, other, page) {
       console.log("PASS 五百行核对复验 data 字节", bytes(complete), "→", bytes(verified));
     }
     await new Parse.Object(className).save({ company, name: "核对容量", amount: 500 }, master);
-    const blocked = await api(admin, endpoint, { method: "POST", body: data });
+    const blocked = await measuredRead("501 行");
+    assert.equal((await measuredRead("显式配置保护", true)).status, 422);
     assert.equal(blocked.status, 422);
     assert.equal(blocked.code, "ANALYSIS_LIMIT");
     assert.equal(blocked.data, undefined);
@@ -640,7 +680,7 @@ async function verifyDynamicQuery(admin, other, page) {
         const read = (await send(admin, "measure")).data;
         assert.equal(read.items[0].result.value, 501);
         assert(read.items.slice(1).every((row) => row.error.includes("500") && !row.result));
-        assert.deepEqual(counters, { find: 1, count: 3 });
+        assert.deepEqual(counters, { find: 1, count: process.env.PARSE_SERVER_MAX_LIMIT === undefined ? 2 : 3 });
         console.log("PASS 行数试算 501 项只发 count 1 次、find 0 次，不存储。两张数值卡明确超限，合计 find 1 次");
         const target = { ...card, revision: 3, id: read.items[1].id, label: "阈值比对", kind: "sum",
           view: { ...view, where: { name: "订单甲" } } };

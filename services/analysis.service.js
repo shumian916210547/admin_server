@@ -91,7 +91,7 @@ async function analyze(auth, input, options = {}) {
     throw badRequest("无法核对该排序字段");
   }
   const order = sort === undefined ? { descending: "createdAt,objectId" } : { sort };
-  const result = await queryRecords(auth, { className, filters: checked, ...order, limit: bound, select: columns }, { countOnly: options.countOnly, report: reporting });
+  const result = await queryRecords(auth, { className, filters: checked, ...order, limit: bound, select: columns }, { countOnly: options.countOnly, report: reporting, complete: true });
   if (options.countOnly === true) return { count: result.count, checkedAt: new Date().toISOString() };
   if (result.count > bound || result.count !== result.data.length) {
     throw new HttpError(422, "ANALYSIS_LIMIT", "超过 " + bound + " 条或查询期间数量变化，请收窄条件后重试");
