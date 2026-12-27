@@ -401,8 +401,63 @@ async function verifyDynamicQuery(admin, other, page) {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
-  if (process.env.ADMIN_TEST_VIEWS === "1") await verifyViews(admin, other, page, company, route);
+  if ((process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
+}
+
+/**
+ * @param {object} admin 测试企业管理员。 @param {object} other 其他企业管理员。
+ * @param {object} reader 无管理权的操作员。 @param {object} page 已登录管理员浏览器。
+ * @param {object} company 合成租户指针。 @returns {Promise<void>} 核验只读报告、差异、导出和配置入口，不写真实数据。
+ */
+async function verifyGovernance(admin, other, reader, page, company) {
+  const Parse = require("parse/node");
+  const master = { useMasterKey: true };
+  const url = "/api/governance/report";
+  assert.equal((await api({}, url)).status, 401);
+  assert.equal((await api(reader, url)).status, 403);
+  const foreign = await api(other, url + "?company=" + company.id);
+  assert.equal(foreign.status, 200);
+  assert(!JSON.stringify(foreign.data).includes("业务检索岗"));
+  const before = await api(admin, url);
+  assert.equal(before.status, 200);
+  assert(!JSON.stringify(before.data).includes("reader-"));
+  assert(before.data.matrix.some((item) => item.role === "业务检索岗" && item.members === 1 && item.query && item.listed && !item.write.length));
+  const orphan = await new Parse.Object("Route").save({
+    company, name: "=缺失台账", pageComponent: "/Wrapper", targetClass: "MissingInventory", path: "missing", menu: false,
+  }, master);
+  await page.goto(process.env.PUBLIC_ORIGIN + "/home");
+  await page.getByRole("button", { name: "企业配置检查" }).click();
+  const panel = page.getByRole("dialog", { name: "企业配置检查" });
+  const search = panel.getByPlaceholder("搜索名称或说明");
+  await search.fill("缺失台账");
+  await panel.getByText(/找不到企业业务表/).waitFor();
+  assert.equal(await panel.locator("article").count(), 3);
+  const downloading = page.waitForEvent("download");
+  await panel.getByRole("button", { name: "导出当前结果" }).click();
+  const csv = await fs.readFile(await (await downloading).path(), "utf8");
+  assert(csv.includes("'=缺失台账") && !csv.includes("业务检索岗"));
+  await panel.getByRole("button", { name: /岗位授权/ }).click();
+  await panel.getByText("业务检索岗 → 交易记录").waitFor();
+  await panel.locator(".el-select").click();
+  await page.getByRole("option", { name: "包含删除" }).click();
+  await panel.getByText("共 0 项").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await panel.getByRole("button", { name: /组织覆盖/ }).click();
+  await panel.getByText(/不展开下级/).waitFor();
+  assert(await panel.locator(".gov").evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
+  await orphan.destroy(master);
+  await panel.getByRole("button", { name: "重新检查" }).click();
+  await panel.getByRole("button", { name: "问题变化 3" }).click();
+  await panel.getByText(/消失 3 项/).waitFor();
+  if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, "governance.png") });
+  await panel.locator(".gov__steps button").filter({ hasText: "业务表" }).click();
+  await page.waitForURL(/\/system\/table$/);
+  const after = (await api(admin, url)).data;
+  assert.deepEqual(after.coverage, before.data.coverage);
+  assert.deepEqual(after.matrix, before.data.matrix);
+
+  console.log("PASS 企业检查匿名、普通成员和跨租户边界，岗位矩阵、筛选导出、差异、390px 与配置入口");
 }
 
 /**
@@ -433,6 +488,15 @@ async function verifyViews(admin, other, page, company, route) {
   const username = `reader-${crypto.randomUUID()}`;
   const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
   const reader = await login(username, password);
+  if (process.env.ADMIN_TEST_GOVERNANCE === "1") {
+    const context = await browser.newContext({ storageState: await page.context().storageState(), reducedMotion: "reduce", serviceWorkers: "block" });
+    const second = await context.newPage();
+    try {
+      await verifyGovernance(admin, other, reader, second, company);
+    } finally {
+      await context.close();
+    }
+  }
   const results = await Promise.all([1, 2].map(() => api({ ...reader }, endpoint, { method: "POST", body })));
   assert.deepEqual(results.map((item) => item.status).sort(), [200, 409]);
   assert.equal((await api(reader, endpoint)).data.items.length, 1);
@@ -921,7 +985,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
-    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_VIEWS === "1") await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_QUERY === "1" || (process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);
