@@ -1030,7 +1030,57 @@ async function businessFields(auth, input) {
     Object.hasOwn(actual, key) && field?.type && field.type === actual[key].type));
 }
 
+/**
+ * 管理员在表格向导中检查名称、字段、菜单冲突和显示设置。仅读取元数据，不尝试建表。
+ * @param {object} auth 必填，已登录管理员。 @param {object} draft 表标识、中文名称、是否生成路由及标量字段列表。
+ * @returns {Promise<object>} 最小问题列表及各类字段数量。不返回外部租户信息，非管理员 403，超限或结构错误 400。
+ */
+async function inspectDraft(auth, draft) {
+  if (!auth.isAdmin) throw forbidden();
+  const { className, nickName, fields, generate, organizationScoped } = draft || {};
+  if (!Array.isArray(fields) || fields.length > 32 || typeof generate !== "boolean" || typeof organizationScoped !== "boolean" ||
+    typeof className !== "string" || typeof nickName !== "string") throw badRequest("请提交完整草稿，最多 32 个字段");
+  const issues = [];
+  const warnings = [];
+  if (!nickName.trim() || nickName.length > 48) issues.push("表格别名须为 1 至 48 个字符");
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(className) || BLOCKED_CLASSES.has(className) || PROTECTED_SCHEMA_CLASSES.has(className) ||
+      DANGEROUS_KEYS.has(className)) issues.push("请使用字母开头的非平台表名，最长 48 位");
+  else {
+    const company = pointer("Company", auth.companyId);
+    const [definitions, existing, link] = await Promise.all([
+      allSchemas(), new Parse.Query("Schema").equalTo("company", company).equalTo("name", className).first(master),
+      generate ? new Parse.Query("Route").equalTo("company", company).equalTo("targetClass", className).first(master) : null,
+    ]);
+    if (definitions.has(className) || existing) issues.push("表名不可用，请更换标识或检查已有表");
+    if (link) issues.push("当前企业已有指向该表的路由，请检查模块管理");
+  }
+  const seen = new Set();
+  let visible = 0;
+  let filters = 0;
+  const reserved = new Set([...RESERVED_SCHEMA_FIELDS, ...DANGEROUS_KEYS, "organization", "operation", "password", "sessionToken", "authData"]);
+  for (const [index, field] of fields.entries()) {
+    const prefix = `第 ${index + 1} 行`;
+    if (!field || typeof field.key !== "string" || typeof field.label !== "string" ||
+      !["String", "Number", "Date", "Boolean"].includes(field.type) ||
+      typeof field.show !== "boolean" || typeof field.search !== "boolean") throw badRequest(prefix + "字段格式不支持");
+    const key = field.key.toLowerCase();
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(field.key) || reserved.has(field.key) || key === "company") {
+      issues.push(prefix + "字段标识无效或属于系统字段");
+    } else if (seen.has(key)) issues.push(prefix + "字段标识重复");
+    seen.add(key);
+    if (!field.label.trim() || field.label.length > 36) issues.push(prefix + "中文名称须为 1 至 36 个字符");
+    if (field.show) visible++;
+    if (field.search) filters++;
+  }
+  if (fields.length && !visible) issues.push("至少保留一个可见业务列");
+  if (!filters) warnings.push("当前没有可筛选的业务字段");
+  if (!organizationScoped) warnings.push("已关闭组织分级，仅保留企业隔离");
+  if (generate) warnings.push("生成路由后仍需加入模块并分配岗位");
+  return { issues, warnings, visible, filters, total: fields.length };
+}
+
 module.exports = {
+  inspectDraft,
   businessFields,
   master,
   pointer,

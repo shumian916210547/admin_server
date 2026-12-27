@@ -30,6 +30,18 @@ new Function("require", "module", "exports", fs.readFileSync(filename, "utf8"))(
 async function main() {
   const { queryRecords, createRecord } = loaded.exports;
   const auth = { isAdmin: true, companyId: "tenant-a", userId: "member-a" };
+  const draft = {
+    className: "Company", nickName: "保留表", organizationScoped: true, generate: true,
+    fields: ["code", "Code", "operation"].map((key) => ({ key, label: "编号", type: "String", show: false, search: false })),
+  };
+  const check = await loaded.exports.inspectDraft(auth, draft);
+  assert(check.issues.some((issue) => issue.includes("重复")));
+  assert(check.issues.some((issue) => issue.includes("系统字段")));
+  assert(check.issues.some((issue) => issue.includes("可见业务列")));
+  assert(check.warnings.some((note) => note.includes("分配岗位")));
+  await assert.rejects(loaded.exports.inspectDraft({ ...auth, isAdmin: false }, draft), { status: 403 });
+  await assert.rejects(loaded.exports.inspectDraft(auth, { ...draft, fields: Array(33).fill({}) }), { status: 400 });
+  console.log("PASS 草稿预检要求管理员，校验重复、保留字段、无展示列及上限");
   const date = { __type: "Date", iso: "2026-11-01T00:00:00.000Z" };
   await queryRecords(auth, { className: "RegressionRecord", filters: [
     { field: "company", operator: "equalTo", value: "tenant-b" },
