@@ -56,7 +56,7 @@ async function installFixtures(page, appearance = "light") {
       if (input.className === "AllotPermission") return respond({ data: [{ objectId: "permission", permissions: permissionCodes }], count: 1 });
       state.queries.push(input);
       const keyword = input.filters.find((item) => item.field === "name")?.value || "";
-      if (keyword === "slow") await delay(400);
+      if (keyword === "slow") await state.holdSlow;
       if (state.failQuery) return respond(null, state.failQuery === "denied" ? 403 : 500);
       let rows = keyword === "slow" || keyword === "fast" ? [{ ...state.rows[0], name: `${keyword} result` }]
         : state.rows.filter((row) => row.name.includes(keyword));
@@ -135,12 +135,21 @@ async function main() {
     assert.equal(await page.getByPlaceholder("请输入名称", { exact: true }).inputValue(), "");
     console.log("PASS 第三页筛选回到第一页，重置清空筛选及旧引用");
 
+    let release;
+    state.holdSlow = new Promise(resolve => { release = resolve; });
+    const slow = page.waitForRequest(req => req.url().endsWith("/api/data/query") &&
+      req.postDataJSON()?.filters.some(filter => filter.value === "slow"));
     await page.getByPlaceholder("请输入名称", { exact: true }).fill("slow");
     await page.getByRole("button", { name: "查询", exact: true }).click();
+    const pending = await slow;
+    const cancelled = page.waitForEvent("requestfailed",req => req === pending);
     await page.getByPlaceholder("请输入名称", { exact: true }).fill("fast");
     await page.getByRole("button", { name: "查询", exact: true }).click();
     await page.getByText("fast result", { exact: true }).waitFor();
-    await delay(500);
+    release();
+    await cancelled;
+    assert.match(pending.failure()?.errorText || "", /ABORTED/);
+    console.log("PASS 新查询已实际中止上一次浏览器请求，未等待慢响应完成");
     assert.equal(await page.getByText("slow result", { exact: true }).count(), 0);
     state.failQuery = true;
     await page.getByRole("button", { name: "查询", exact: true }).click();
