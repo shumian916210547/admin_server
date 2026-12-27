@@ -1017,6 +1017,7 @@ module.exports = async function firstUse(browser) {
       assert.equal(forbidden.status(), 403);
     }
     measure("未分配台账的账号");
+    if (process.env.ADMIN_TEST_ENTRY === "1") await require("./entry-check")(browser, password, width);
 
     console.log("PASS", width, Math.round(performance.now() - total));
     assert.deepEqual(errors, []);

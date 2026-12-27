@@ -1552,12 +1552,26 @@ async function main() {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${process.env.PUBLIC_ORIGIN}/login`);
+    /** @param {string} stage 阶段。 @returns {Promise<void>} 仅汇总同源构建产物解码字节数，不记录地址、凭据、业务值。 */
+    async function bytes(stage) {
+      const measured = await page.evaluate(() => {
+        const assets = performance.getEntriesByType("resource").filter((entry) => entry.name.startsWith(location.origin + "/assets/"));
+        const total = (suffix) => assets.filter((entry) => entry.name.endsWith(suffix)).reduce((n, entry) => n + entry.decodedBodySize, 0);
+        return { js: total(".js"), css: total(".css"), controls: assets.filter((entry) => entry.name.includes("/assets/protected-elements-")).length };
+      });
+      assert(measured.js > 0 && measured.css > 0);
+      if (process.env.ADMIN_TEST_ENTRY === "1") assert.equal(measured.controls, stage === "login" ? 0 : 1);
+      console.log("PASS 入口资源解码字节", stage, JSON.stringify(measured));
+    }
+    await page.getByLabel("账号").waitFor();
+    await bytes("login");
     await page.getByLabel("账号").fill(process.env.INITIAL_ADMIN_USERNAME);
     await page.getByLabel("密码").fill(process.env.INITIAL_ADMIN_PASSWORD);
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.waitForURL(/\/home$/);
     const healthCard = page.getByRole("region", { name: "系统健康" });
     await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
+    await bytes("home");
     if (process.env.ADMIN_TEST_DESK === "1") await verifyDesk(admin, other, page);
     const ready = await api({}, "/api/readiness");
     assert.equal(ready.status, 200);
