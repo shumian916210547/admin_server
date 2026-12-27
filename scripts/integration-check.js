@@ -698,6 +698,9 @@ async function verifyDynamicQuery(admin, other, page) {
       await dialog.waitFor({ state: "hidden" });
       console.log("PASS 真实授权十条样本，长文本末尾搜索、三项相似写法、零宽字符码位、缺数行、离群值与原行下钻");
     }
+    if (process.env.ADMIN_TEST_LEDGER === "1") {
+      await require("./ledger-browser")({ className, company, admin, other, api, page });
+    }
     if (process.env.ADMIN_TEST_REPORTS === "1") {
       await require("./report-browser").capacity({ className, company, admin, other, api, page });
     }
