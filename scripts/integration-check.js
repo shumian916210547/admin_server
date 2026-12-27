@@ -792,8 +792,32 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(reader, "inspect", { pageId: "missing" })).status, 403);
     assert.equal((await send(admin, "pages", { person: foreign })).status, 404);
     assert.equal((await send(admin, "pages")).status, 403);
-    for (const action of ["people", "certify", "certificates", "recheck"]) assert.equal((await send(reader, action)).status, 403);
+    for (const action of ["previous", "directory", "timeline", "backlog", "people", "certify", "certificates", "recheck"]) assert.equal((await send(reader, action)).status, 403);
     assert((await send(admin, "people")).data.people.some((item) => item.id === account.id));
+    assert.equal((await send(admin, "backlog", {}, false)).status, 403);
+    assert.equal((await send(admin, "directory", { term: "#" + foreign })).data.people.length, 0);
+    assert.equal((await send(admin, "directory", { term: "#" + account.id })).data.people[0].id, account.id);
+    assert.equal((await send(admin, "directory", { page: -1 })).status, 400);
+    assert.equal((await send(reader, "cases", { person: foreign })).status, 403);
+    const store = require("../services/workspace-db.service").pool;
+    // 仅在集成脚本刚创建的一次性 PostgreSQL 写入无口令、无会话的同名容量样本。
+    const prefix = crypto.randomBytes(3).toString("hex");
+    const volume = await store.query(`INSERT INTO "_User" ("objectId",username,"name","company","role","isDelete","frozenUntil")
+      SELECT $1::text||lpad(i::text,4,'0'),$1::text||i::text,'容量[同名]',$2,$3,i=502,
+      CASE WHEN i=503 THEN now()+interval '1 day' ELSE NULL END FROM generate_series(1,503) AS i RETURNING "objectId"`,
+    [prefix, company.id, role.data.objectId]);
+    try {
+      assert.equal((await send(admin, "people")).status, 400);
+      const first = (await send(admin, "directory", { term: "容量[" })).data;
+      const end = (await send(admin, "directory", { term: "容量[", page: 26 })).data;
+      assert.equal(first.people.length, 20);
+      assert.equal(first.more, true);
+      assert.deepEqual(Object.keys(first.people[0]).sort(), ["id", "name"]);
+      assert.equal(end.more, false);
+      assert.deepEqual(end.people.map((row) => row.id), [prefix + "0501"]);
+      assert.equal((await send(other, "directory", { term: "容量[" })).data.people.length, 0);
+    } finally { await store.query('DELETE FROM "_User" WHERE "objectId"=ANY($1) AND "company"=$2', [volume.rows.map((row) => row.objectId), company.id]); }
+    console.log("PASS 503 个同名样本，旧入口超限，新目录按字面搜索和末页排序，排除冻结、已删除及其他企业成员");
     assert.equal((await send(reader, "pages")).data.pages[0].id, route.id);
     const expected = (await send(reader, "inspect", target)).data;
     assert.deepEqual(expected.actions, ["query"]);
@@ -809,6 +833,11 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(reader, "submit", { ...submission, note: "\n" })).status, 400);
     const ticket = (await send(reader, "submit", submission)).data;
     assert.equal((await send(reader, "submit", submission)).status, 409);
+    await store.query("UPDATE admin_workspace.access_case SET created_at=now()-interval '169 hours' WHERE id=$1", [ticket.id]);
+    assert.equal((await send(admin, "backlog")).data.stale, 1);
+    assert.equal((await send(admin, "cases", { filter: "stale", person: account.id, capability: "edit", requested: true, className: "PublishRegression" })).data.items.length, 1);
+    assert.equal((await send(reader, "cases", { capability: "remove" })).data.items.length, 0);
+    assert.equal((await send(reader, "cases", { requested: "false" })).status, 400);
     const decision = { id: ticket.id, note: "按实际需要调整" };
     assert.equal((await send(reader, "accepted", decision)).status, 403);
     assert.equal((await send(admin, "cancelled", decision)).status, 404);
@@ -821,6 +850,8 @@ async function verifyViews(admin, other, page, company, route) {
     const assessment = { ...target, expected, days: 7, decision: "adjust", note: "待补编辑权" };
     assert.equal((await send(admin, "certify", { ...assessment, days: 0 })).status, 400);
     const cert = (await send(admin, "certify", assessment)).data;
+    assert.deepEqual((await send(admin, "backlog")).data, { open: 0, accepted: 1, stale: 0, due: 0, soon: 1, adjust: 1 });
+    assert.equal((await send(admin, "certificates", { filter: "soon" })).data.items[0].id, cert.id);
     assert.equal((await send(other, "recheck", cert)).status, 404);
     assert.equal((await send(admin, "recheck", cert)).data.changed, false);
     assert.equal((await send(admin, "certificates", { filter: "adjust" })).data.items.length, 1);
@@ -840,9 +871,20 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal(personal.diff.areas, undefined);
     assert.equal((await send(reader, "forget", { ...target, revision: 1, expected: current })).data.diff, null);
     console.log("PASS 个人基准拒绝代理与过期写入，只显示新增权项，支持清除");
-    assert.equal((await send(admin, "certify", { ...assessment, expected: current, decision: "retain" })).status, 200);
+    const renewed = await send(admin, "certify", { ...assessment, expected: current, decision: "retain" });
+    assert.equal(renewed.status, 200);
+    const delta = (await send(admin, "previous", renewed.data)).data.previous;
+    assert.deepEqual(delta.gained, ["edit"]);
+    assert.equal(delta.from, "adjust");
+    assert.equal(delta.to, "retain");
+    assert.equal((await send(admin, "previous", cert)).data.previous, null);
+    assert.equal((await send(other, "previous", renewed.data)).status, 404);
     assert.equal((await send(admin, "certificates", { filter: "due" })).data.items.length, 0);
     assert.equal((await send(admin, "certificates", { filter: "history" })).data.items.length, 2);
+    assert.equal((await send(admin, "backlog")).data.adjust, 0);
+    assert.deepEqual((await send(admin, "timeline", target)).data.items.map((row) => row.event), ["retain", "verified", "adjust", "accepted", "submitted"]);
+    assert.equal((await send(other, "timeline", target)).data.items.length, 0);
+    console.log("PASS 申请组合筛选、分阶段等待、最近结论到期概览、申请至复查轨迹与跨企隔离");
     const giveBack = (await send(reader, "submit", { ...submission, expected: current })).data;
     assert.equal((await send(reader, "cases", { filter: "open" })).data.items[0].requested, false);
     assert.equal((await send(reader, "cancelled", giveBack)).status, 200);
