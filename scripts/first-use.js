@@ -123,6 +123,15 @@ module.exports = async function firstUse(browser) {
   }
   try {
     await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
+    if (process.env.ADMIN_TEST_IDENTITY === "1") {
+      const minimal = await page.evaluate(() => {
+        const value = JSON.parse(sessionStorage.getItem("shumian_admin_auth_context"));
+        return !localStorage.getItem("role") && !value.company.admin && !value.user.role?.module &&
+          value.isAdmin && value.company.objectId && value.user.objectId && true;
+      });
+      assert.equal(minimal,true);
+      console.log("PASS 登录后浏览器无持久岗位副本、企业管理员明细和岗位重复展开",width);
+    }
     measure("管理员登录");
     await navigate("/system/organization");
     await click(button("新建根组织"));

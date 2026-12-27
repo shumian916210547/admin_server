@@ -196,10 +196,21 @@ const loginLimiter = rateLimit({
  * @returns {object} 脱敏认证 DTO，不包含 JWT 或内部会话 ID。
  */
 function authPayload(auth, csrfToken, sessionExpiresAt) {
+  const profile = serialize(auth.user, "_User");
+  const allowed = ["objectId", "username", "name", "email", "nickname", "avatar", "systemOptions", "createdAt", "updatedAt"];
+  const user = Object.fromEntries(allowed.filter(key => Object.hasOwn(profile,key)).map(key => [key,profile[key]]));
+  const company = { objectId: auth.companyId, name: auth.company.get("name") };
+  user.company = { __type: "Pointer", className: "Company", objectId: auth.companyId };
+  let role = null;
+  if (auth.role && auth.roleId) {
+    user.role = { __type: "Pointer", className: "Role", objectId: auth.roleId };
+    const modules = auth.role.get("module");
+    role = { objectId: auth.roleId, name: auth.role.get("name"), module: Array.isArray(modules)
+      ? modules.filter(link => link?.id && ["Module","Route"].includes(link.className))
+        .map(link => ({ __type: "Pointer", className: link.className, objectId: link.id })) : [] };
+  }
   return {
-    user: serialize(auth.user, "_User"),
-    company: serialize(auth.company, "Company"),
-    role: auth.role ? serialize(auth.role, "Role") : null,
+    user, company, role,
     isAdmin: auth.isAdmin,
     csrfToken,
     sessionExpiresAt,
@@ -268,7 +279,7 @@ router.post(
           error: sessionError.message,
         });
       }
-      res.json({ data: authPayload(auth, csrfToken, expiresAt), requestId: req.requestId });
+      res.set("Cache-Control", "no-store").json({ data: authPayload(auth, csrfToken, expiresAt), requestId: req.requestId });
     } catch (error) {
       if (error.status) throw error;
       throw unauthorized("Invalid username or password");
@@ -280,7 +291,7 @@ router.get(
   "/auth/session",
   authenticate,
   asyncHandler(async (req, res) => {
-    res.json({ data: authPayload(req.auth, req.auth.csrf, req.auth.sessionExpiresAt), requestId: req.requestId });
+    res.set("Cache-Control", "no-store").json({ data: authPayload(req.auth, req.auth.csrf, req.auth.sessionExpiresAt), requestId: req.requestId });
   })
 );
 
