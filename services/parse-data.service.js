@@ -660,7 +660,7 @@ async function applyOrder(query, className, input) {
  * 强制范围以 `$and` 合并，确保筛选相同字段也不会覆盖授权约束。
  * @param {{companyId: string, isAdmin?: boolean, userId?: string, roleId?: string}} auth authenticate 中间件提供的可信认证上下文。
  * @param {{className: string, filters?: Array<Record<string, unknown>>, includeAll?: boolean, include?: string[], select?: string[], descending?: string, sort?: {field:string,direction:string}, limit?: number, skip?: number}} input 查询条件；className 必填，filters 最多 50 项。
- * @param {{count?: boolean,countOnly?:boolean,report?:boolean}} [options] 仅供服务内部按标识免总数或只取总数，不从请求中读取。
+ * @param {{count?:boolean,countOnly?:boolean,report?:boolean,complete?:boolean}} [options] 仅服务内部选择计数、汇总或完整读取，外部输入不得传入。完整读取遇到额外行抛出 422。
  * @returns {Promise<{data: Array<Record<string, unknown>>, count?: number, sort?: object}>} 当前页、范围内总数及显式指定的排序。
  * @throws {import("../lib/http-error").HttpError} 类名、筛选、权限或分页参数不合法时抛出 400/403。
  */
@@ -694,13 +694,18 @@ async function queryRecords(auth, input, options = {}) {
   const order = input.sort ? { sort: { field: input.sort.field, direction: input.sort.direction } } : {};
   if (options.countOnly === true) return { count: await query.count(master), data: [], ...order };
   const limit = Math.min(Math.max(Number(input.limit) || 100, 1), options.report === true ? 2000 : 500);
-  query.limit(limit);
+  // 只对内部请求的完整列表探测额外一行。显式配置 Parse 上限时保留总数交叉验证，防止截断被当成完整结果。
+  const complete = options.complete === true && skip === 0 && process.env.PARSE_SERVER_MAX_LIMIT === undefined;
+  query.limit(complete ? limit + 1 : limit);
   query.skip(skip);
 
-  const [records, count] = await Promise.all([query.find(master), options.count === false ? undefined : query.count(master)]);
+  const [records, count] = await Promise.all([query.find(master), complete || options.count === false ? undefined : query.count(master)]);
+  if (complete && records.length > limit) {
+    throw new HttpError(422, "ANALYSIS_LIMIT", "超过 " + limit + " 条，请收窄条件后重试");
+  }
   return {
     data: records.map((record) => serialize(record, className)),
-    ...(count === undefined ? {} : { count }),
+    ...(complete ? { count: records.length } : count === undefined ? {} : { count }),
     ...order,
   };
 }
