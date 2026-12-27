@@ -471,9 +471,18 @@ async function main() {
       const browserContext = await browser.newContext();
       const page = await browserContext.newPage();
       const frontend = base;
+      const playerChunk = /[/]assets[/]hls(?:\.light)?-[^/]+[.]js$/;
       let hlsRequested = false;
-      page.on("request", request => {
-        if (/[/]assets[/]hls-[^/]+[.]js$/.test(request.url())) hlsRequested = true;
+      let payload;
+      /** @param {import("playwright").Request} request 仅识别播放器分块。 @returns {void} 不保留完整地址。 */
+      page.on("request", (request) => {
+        if (playerChunk.test(request.url())) hlsRequested = true;
+      });
+      /** @param {import("playwright").Response} response 同源响应。 @returns {void} 仅读取静态分块字节数，失败留零。 */
+      page.on("response", (response) => {
+        if (playerChunk.test(response.url()) && response.ok()) {
+          payload = response.body().then((buffer) => buffer.length).catch(() => 0);
+        }
       });
       /** @param {string} stage 测量节点。 @returns {Promise<void>} 只汇总同源已解码的静态资源字节，不记录媒体地址及内容。 */
       async function assets(stage) {
@@ -527,6 +536,9 @@ async function main() {
       pass("真实浏览器菜单装配、编辑密码不回显和 390px 窄屏无横向溢出");
       await require("./camera-workspace-browser").workspaceBrowserChecks(context, page, { camera, workspace, media, spawn, config, children, pass, delay, temporary });
       assert.equal(hlsRequested, true);
+      const size = await payload;
+      assert(size > 0, "必须实际取得播放器脚本响应");
+      pass("真实分屏播放器脚本解码字节 " + size);
       pass("设备管理和 MP4 不加载 HLS 组件，实际分屏时按需请求");
     }
     const scope = browserRequired ? "合成媒体与浏览器" : context.media ? "合成媒体，无浏览器" : "仅 API 与工作区";
