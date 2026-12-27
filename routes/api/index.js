@@ -40,6 +40,7 @@ const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
+const { intake } = require("../../services/intake.service");
 const { analyze } = require("../../services/analysis.service");
 const { getReadiness } = require("../../services/readiness.service");
 const {
@@ -336,6 +337,18 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * 通过受保护入口处理导入与质量检查，按当前企业和用户限流。
+ * @param {import("express").Request} req 认证及防伪校验后的请求。 @param {import("express").Response} res 不缓存结果。
+ * @returns {Promise<void>} 只有管理规则、预检凭据、个人映射或显式提交会写存储。错误交给统一中间件。
+ */
+router.post("/intake", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 45, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "INTAKE_BUSY", message: "请稍后再试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await intake(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * 从已授权查询生成核对快照，忽略任何页面的本地缓存。

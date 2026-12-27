@@ -260,3 +260,5 @@ npm run test:collab-browser
 企业管理员可从首页按需检查建表、菜单、岗位和成员配置，参考[企业配置检查](docs/SYSTEM_USAGE.md#首页的企业配置检查)。
 
 [数据核对](docs/SYSTEM_USAGE.md#从动态表格核对业务数据)支持按已提交条件查看统计、质量问题和记录差异。
+
+[导入与质量](docs/SYSTEM_USAGE.md#导入与质量)支持个人映射、企业规则、批量新增及回执，升级前需运行工作区迁移。

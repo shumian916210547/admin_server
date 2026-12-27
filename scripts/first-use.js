@@ -219,6 +219,66 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    if (process.env.ADMIN_TEST_INTAKE === "1") {
+      const panel = page.getByRole("dialog", { name: "导入与质量" });
+      const approve = () => click(page.locator(".el-message-box").getByRole("button", { name: "确认执行" }));
+      await click(button("导入与质量"));
+      await click(button("企业规则", panel));
+      await click(button("添加规则", panel));
+      await panel.getByLabel("规则字段").selectOption({ value: "stock" });
+      await panel.getByLabel("检查方式").selectOption({ value: "min" });
+      await fill(panel.getByLabel("规则参数"), "1");
+      await click(button("保存企业规则", panel));
+      await approve();
+      await panel.getByText(/企业规则版本 1/).waitFor();
+      await click(button("质量检查", panel));
+      await click(button("检查当前查询", panel));
+      await panel.getByText(/检查 3 条，发现 1 项问题/).waitFor();
+      await click(button("批量新增", panel));
+      const download = page.waitForEvent("download");
+      await click(button("下载空模板", panel));
+      const csv = await fs.readFile(await (await download).path(), "utf8");
+      assert(csv.includes('"stock"') && !csv.includes("organization") && !csv.includes("垫片"));
+      const select = panel.getByLabel("导入所属组织");
+      const destination = await select.locator("option").filter({ hasText: "物料中心" }).getAttribute("value");
+      await select.selectOption(destination);
+      const csrf = await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf"));
+      const denied = await page.request.post(origin + "/api/intake", { headers: { Origin: origin, "X-CSRF-Token": csrf },
+        data: { action: "preview", className: "MaterialLedger", organization: "nonexistent", keys: ["name"], cells: [["未知组织"]] } });
+      assert.equal(denied.status(), 403);
+      await fill(panel.getByLabel("源数据"), "名称\t库存\t状态\n销钉\t0\t已复核");
+      await click(button("解析粘贴表格", panel));
+      await click(button("检查本批", panel));
+      await panel.getByText(/低于最小值/).waitFor();
+      const pending = page.waitForEvent("download");
+      await click(button("下载问题清单", panel));
+      const line = await fs.readFile(await (await pending).path(), "utf8");
+      assert(line.includes("低于最小值") && !line.includes("销钉"));
+      await panel.locator('input[type="file"]').setInputFiles({ name: "materials.csv", mimeType: "text/csv",
+        buffer: Buffer.from('货品,库存,状态,更新日期,忽略\r\n"销钉,铜",2,已复核,2026-12-26,不可上传\r\n波珠,4,已复核,2026-12-25,不可上传') });
+      await panel.getByLabel("映射货品").selectOption("name");
+      await click(button("记住映射", panel));
+      await button("忘记映射", panel).waitFor();
+      await click(button("解析 CSV", panel));
+      assert.equal(await panel.getByLabel("映射货品").inputValue(), "name");
+      const preview = page.waitForRequest((request) => request.url().endsWith("/api/intake") && request.postDataJSON()?.action === "preview");
+      await click(button("检查本批", panel));
+      assert(!(await preview).postData().includes("不可上传"));
+      await panel.getByText(/预检通过 2 条/).waitFor();
+      assert(await panel.locator(".intake").evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `intake-${width}.png`) });
+      await click(button("确认新增 2 条", panel));
+      await click(page.locator(".el-message-box").getByRole("button", { name: "返回" }));
+      await click(button("确认新增 2 条", panel));
+      await approve();
+      await panel.getByText("已入账 · 2 条").waitFor();
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      await page.locator(".common-table__data").getByText("销钉,铜", { exact: true }).first().waitFor();
+      await page.getByText(/共\s*5\s*条/).first().waitFor();
+      console.log("PASS 管理员规则、已有行检查、TSV/CSV、映射、组织隔离、忽略列不上传、预览、取消、确认和真实刷新");
+    }
+
     await page.close();
     await login("ledger-reader", password);
     await navigate(target);
@@ -260,6 +320,16 @@ module.exports = async function firstUse(browser) {
       await press("Escape");
       await panel.waitFor({ state: "hidden" });
       measure("全表核对与比较");
+    }
+    if (process.env.ADMIN_TEST_INTAKE === "1") {
+      await click(button("导入与质量"));
+      const panel = page.getByRole("dialog", { name: "导入与质量" });
+      await button("质量检查", panel).waitFor();
+      assert.equal(await button("批量新增", panel).count(), 0);
+      await click(button("企业规则", panel));
+      assert.equal(await button("保存企业规则", panel).count(), 0);
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
     }
     const form = page.locator(".common-table__filters");
     await fill(form.locator(".el-form-item").filter({ hasText: "状态" }).locator("input.el-input__inner"), "待复核");

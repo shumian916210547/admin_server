@@ -117,3 +117,9 @@ flowchart LR
 `POST /api/data/analysis/snapshot` 在认证和 CSRF 检查后进入 `analysis.service`。通过 `businessFields` 取企业业务配置与真实 Schema 的交集，仅允许展示标量投影与配置过的标量筛选。通过 `queryRecords` 重新进行岗位操作校验，并再次合并企业及组织条件。调用方不能提交 include、原始查询、偏移或任意路径。上限 500 行、24 列、1 MiB 行值，结果仅含列标识、类型、读取时间与标量矩阵。检查 HTTP 返回禁止缓存，不写入个人工作区。
 
 `ADMIN_TEST_ANALYSIS=1 npm run test:integration` 验证接口，另配 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_ANALYSIS=1` 通过真实管理界面从零建表并完成业务核对。分别指定 `ADMIN_TEST_WIDTH=1440` 和 `390`。带分析的运行加入额外操作，不参与首次使用基线计时。
+
+### 受控导入与质量规则
+
+`POST /api/intake` 经会话、CSRF 和按企业及用户的限流器。`businessFields` 取授权企业配置与真实 Schema 交集，检查列只支持可见、可编辑的标量。已有行检查复用分析服务。导入预检与执行均校验新增权限、组织范围和当前规则，复用既有字段清理及指针处理。规则由管理员按版本更新，映射通过本人偏好存储。工作区升级 `002_intake.sql` 不修改 Parse 表。摘要和凭据绑定本人、企业、类别、规范化行、规则版本、组织和列。预检不写业务行；过期预检在下次同范围生成时清理。
+
+确认时原子领取凭据，使用 `Parse.Object.saveAll` 的事务选项写入。回执和 Parse 写入没有跨服务事务，未知结果不开放自动重放。长期回执只记录批次、状态、企业与用户标识、表名、行数、时间和摘要，未持久化原始行副本。数据库管理员需按组织保留策略管理。复验可分别运行 `ADMIN_TEST_INTAKE=1 npm run test:integration` 和追加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_WIDTH=390` 的浏览器场景。
