@@ -617,7 +617,7 @@ async function applyOrder(query, className, input) {
  * 强制范围以 `$and` 合并，确保筛选相同字段也不会覆盖授权约束。
  * @param {{companyId: string, isAdmin?: boolean, userId?: string, roleId?: string}} auth authenticate 中间件提供的可信认证上下文。
  * @param {{className: string, filters?: Array<Record<string, unknown>>, includeAll?: boolean, include?: string[], select?: string[], descending?: string, sort?: {field:string,direction:string}, limit?: number, skip?: number}} input 查询条件；className 必填，filters 最多 50 项。
- * @param {{count?: boolean,countOnly?:boolean}} [options] 仅供服务内部按标识免总数或只取总数，不从请求中读取。
+ * @param {{count?: boolean,countOnly?:boolean,report?:boolean}} [options] 仅供服务内部按标识免总数或只取总数，不从请求中读取。
  * @returns {Promise<{data: Array<Record<string, unknown>>, count?: number, sort?: object}>} 当前页、范围内总数及显式指定的排序。
  * @throws {import("../lib/http-error").HttpError} 类名、筛选、权限或分页参数不合法时抛出 400/403。
  */
@@ -645,7 +645,7 @@ async function queryRecords(auth, input, options = {}) {
   await applyOrder(query, className, input);
 
   if (options.countOnly === true) return { count: await query.count(master), data: [] };
-  const limit = Math.min(Math.max(Number(input.limit) || 100, 1), 500);
+  const limit = Math.min(Math.max(Number(input.limit) || 100, 1), options.report === true ? 2000 : 500);
   const skip = Math.min(Math.max(Number(input.skip) || 0, 0), 100_000);
   query.limit(limit);
   query.skip(skip);

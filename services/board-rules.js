@@ -42,18 +42,23 @@ function metric(input, fields, view) {
 }
 
 /**
+ * @param {number} value 已校验有限数。
+ * @returns {bigint} 以最短十进制表示转换成 10^-324 为单位的整数，避免分组和乘积在中间步骤溢出。
+ */
+function units(value) {
+  const [decimal, exponent = "0"] = value.toString().split("e");
+  const [integer, fraction = ""] = decimal.split(".");
+  return BigInt(integer + fraction) * 10n ** BigInt(324 + Number(exponent) - fraction.length);
+}
+
+/**
  * @param {number[]} values 至多 500 个非空有限数。 @param {boolean} mean 是否平均。
  * @returns {number} 以输入数值的最短十进制表示累加，按最小量级对齐，最后转为 JS 数值。
  * 额外保留 36 位小数供平均使用。避免逐项二进制舍入令 0.1 加 0.2 误报越界及中间和溢出。非财务定点运算。
  */
 function aggregate(values, mean) {
   let total = 0n;
-  for (const value of values) {
-    const [decimal, exponent = "0"] = value.toString().split("e");
-    const [integer, fraction = ""] = decimal.split(".");
-    const power = 324 + Number(exponent) - fraction.length;
-    total += BigInt(integer + fraction) * 10n ** BigInt(power);
-  }
+  for (const value of values) total += units(value);
   return mean ? Number(String(total * 10n ** 36n / BigInt(values.length)) + "e-360") : Number(String(total) + "e-324");
 }
 
@@ -80,4 +85,4 @@ function evaluate({ kind, low, high }, rows) {
   const state = value === null ? "empty" : low !== null && value < low ? "low" : high !== null && value > high ? "high" : "ok";
   return { value, state, count: rows.length, samples: numbers.length };
 }
-module.exports = { label, filters, metric, evaluate, evaluateCount };
+module.exports = { units, label, filters, metric, evaluate, evaluateCount };
