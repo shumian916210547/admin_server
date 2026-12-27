@@ -367,6 +367,19 @@ router.post("/export-presets", csrfGuard, rateLimit({
 }));
 
 /**
+ * @param {import("express").Request} req 已验证会话和 CSRF，企业由会话提供。
+ * @param {import("express").Response} res 一次性业务结构清单，禁止缓存。
+ * @returns {Promise<void>} 非管理员、参数不符、超出上限均拒绝，无写入。
+ */
+router.post("/schema-catalog", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 20, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "CATALOG_BUSY", message: "字段清单读取频繁，请稍后重试" } },
+}), asyncHandler(async (req, res) => {
+  const data = await require("../../services/parse-data.service").schemaCatalog(req.auth, req.body);
+  res.set("Cache-Control", "no-store").json({ data, requestId: req.requestId });
+}));
+
+/**
  * @param {import("express").Request} req 已认证管理员，body 只能含本人模板动作、名称、标识、版本与标量字段。
  * @param {import("express").Response} res 返回个人配置，禁止缓存。
  * @returns {Promise<void>} 仅保存本人模板。无建表和授权副作用，权限及版本错误交统一处理。
