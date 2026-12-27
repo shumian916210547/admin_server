@@ -517,9 +517,10 @@ async function verifyGovernance(admin, other, reader, page, company) {
 
 /**
  * @param {object} admin 合成管理员。 @param {object} other 外企业。 @param {object} reader 当前只读成员。
+ * @param {object} company 临时企业指针，仅用于同值记录容量夹具。
  * @returns {Promise<void>} 验证预检、规则并发、只读与租户边界。只写隔离企业的模拟数据。
  */
-async function verifyIntake(admin, other, reader) {
+async function verifyIntake(admin, other, reader, company) {
   const name = "PublishRegression";
   const send = (client, action, params = {}, csrf = true) => api(client, "/api/intake", {
     method: "POST", csrf, body: { className: name, ...params, action },
@@ -534,6 +535,16 @@ async function verifyIntake(admin, other, reader) {
   const base = { revision: 0, rules: [{ kind: "unique", key: "name" }, { kind: "min", key: "amount", value: "0" }] };
   assert.equal((await send(admin, "policy", base)).status, 200);
   assert.equal((await send(admin, "policy", base)).status, 409);
+  const trial = { revision: 1, rules: [{ key: "amount", kind: "min", value: "999" }] };
+  assert.equal((await send(reader, "trial", trial)).status, 403);
+  assert.equal((await send(other, "trial", trial)).status, 404);
+  assert.equal((await send(admin, "trial", trial, false)).status, 403);
+  assert.equal((await send(admin, "trial", { ...trial, revision: 0 })).status, 409);
+  assert.equal((await send(admin, "trial", { ...trial, rules: [{ key: "company", kind: "required" }] })).status, 400);
+  const delta = (await send(admin, "trial", trial)).data;
+  assert.equal(delta.total, 14);
+  assert(delta.added > 0 && !JSON.stringify(delta).includes("记录"));
+  assert.equal((await send(admin, "options")).data.policy.revision, 1);
   const scan = await send(reader, "scan");
   assert.equal(scan.data.issues.length, 2);
   assert(!JSON.stringify(scan.data).includes("记录"));
@@ -555,6 +566,19 @@ async function verifyIntake(admin, other, reader) {
   assert.equal(history[0].state, "committed");
   assert.equal(history[0].quantity, 2);
   assert.equal((await send(admin, "preview", batch)).data.issues.length, 2);
+  const Parse = require("parse/node");
+  const master = { useMasterKey: true };
+  const volume = Array.from({ length: 501 }, () => new Parse.Object(name).set({ name: "大量同值", amount: 7, company }));
+  await Parse.Object.saveAll(volume, master);
+  try {
+    const skew = await send(admin, "preview", { ...batch, cells: [["大量同值", "-5"], ["甲件", "0"], ["新单", "7"]] });
+    assert.deepEqual(skew.data.issues.map((item) => [item.line, item.reason]), [
+      [1, "低于最小值 0"], [1, "当前授权范围内已有同值"], [2, "当前授权范围内已有同值"],
+    ]);
+    assert.equal((await send(admin, "preview", { ...batch, cells: [["大量同值", "7"]] })).data.issues.length, 1);
+    assert.equal((await send(admin, "trial", { ...trial, revision: 2 })).status, 422);
+  } finally { await Parse.Object.destroyAll(volume, master); }
+  console.log("PASS 规则草稿同批试算、授权、版本、无写入、超限拒绝及 501 条同值与其他输入错误同时定位");
   const changed = await send(admin, "map", { headers: ["名称", "库存"], keys: batch.keys, revision: 0 });
   assert.equal(changed.status, 200);
   assert.deepEqual((await send(admin, "options")).data.mapping.content.keys, batch.keys);
@@ -912,7 +936,7 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(admin, "unpin", { ...item, id: hidden.id, revision: 1 })).status, 200);
     console.log("PASS 同企业行换组织后原分组、行号与讨论均不可见，删除后不可重开，失效引用可移除");
   }
-  if (process.env.ADMIN_TEST_INTAKE === "1") await verifyIntake(admin, other, reader);
+  if (process.env.ADMIN_TEST_INTAKE === "1") await verifyIntake(admin, other, reader, company);
   if (process.env.ADMIN_TEST_GOVERNANCE === "1") {
     const context = await browser.newContext({ storageState: await page.context().storageState(), reducedMotion: "reduce", serviceWorkers: "block" });
     const second = await context.newPage();

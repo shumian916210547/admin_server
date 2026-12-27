@@ -2,13 +2,14 @@
 
 const Parse = require("parse/node");
 const { randomUUID, createHash } = require("node:crypto");
-const { badRequest, HttpError } = require("../lib/http-error");
+const { badRequest, forbidden, HttpError } = require("../lib/http-error");
 const { savePolicy, transferPolicy } = require("./policy.service");
-const { pool, preferences } = require("./workspace-db.service");
+const { pool, preferences, conflict } = require("./workspace-db.service");
 const { resolveAccessibleOrganizationIds } = require("./organization.service");
 const { businessFields, authorizeAction, applyOrganizationWriteScope, isOrganizationScopedClass,
   sanitizeAttributes, queryRecords, pointer, master, setAttributes } = require("./parse-data.service");
-const { columnsOf, checkRules, inspect, validateBatch } = require("./intake-rules");
+const { normalize } = require("./policy-format");
+const { trialIssues, columnsOf, checkRules, inspect, validateBatch } = require("./intake-rules");
 const { analyze } = require("./analysis.service");
 
 /** @param {string} sql 固定参数查询。 @param {unknown[]} args 受限参数。 @returns {Promise<object[]>} 工作区读写，故障统一 503。 */
@@ -60,19 +61,26 @@ async function preflight({ auth, name, columns, policy: current, scoped }, body)
     ownership.organization = pointer("Organization", body.organization);
     await applyOrganizationWriteScope(auth, name, ownership);
   } else if (body.organization) throw badRequest("此表未启用组织范围");
-  if (!issues.length) {
-    for (const { key } of rules.filter((rule) => rule.kind === "unique")) {
-      const type = columns.find((field) => field.key === key).type;
-      const values = rows.map((row) => row[key]).filter((value) => value != null);
-      if (!values.length) continue;
-      const value = type === "Date" ? values.map((iso) => ({ __type: "Date", iso })) : values;
-      const result = await queryRecords(auth, { className: name, filters: [{ field: key, operator: "containedIn", value }], select: [key], limit: 500 });
-      if (result.count !== result.data.length) throw badRequest("同值记录过多或数据变化，请复核后重试");
-      const existing = new Set(result.data.map((item) => item[key]?.iso || item[key]));
-      rows.forEach((row, index) => {
-        if (existing.has(row[key])) issues.push({ line: index + 1, key, reason: "当前授权范围内已有同值" });
-      });
+  for (const { key } of rules.filter((rule) => rule.kind === "unique")) {
+    const type = columns.find((field) => field.key === key).type;
+    const remaining = new Set(rows.map((row) => row[key]).filter((value) => value != null));
+    const existing = new Set();
+    // 每次只查尚未命中的值。极端倾斜时至多 20 次，单次最多 32 条，无大偏移或全表下载。
+    while (remaining.size) {
+      const value = Array.from(remaining, (item) => type === "Date" ? { __type: "Date", iso: item } : item);
+      const result = await queryRecords(auth, { className: name, filters: [{ field: key, operator: "containedIn", value }], select: [key], limit: 32 });
+      if (Math.min(result.count, 32) !== result.data.length) throw badRequest("查重期间数据变化，请重试");
+      for (const record of result.data) {
+        const item = record[key]?.iso ?? record[key];
+        if (!existing.has(item) && !remaining.delete(item)) throw badRequest("无法识别查重结果，请检查字段类型");
+        existing.add(item);
+      }
+      if (result.count <= result.data.length) break;
+      if (remaining.size === value.length) throw badRequest("查重期间数据变化，请重试");
     }
+    rows.forEach((row, index) => {
+      if (existing.has(row[key])) issues.push({ line: index + 1, key, reason: "当前授权范围内已有同值" });
+    });
   }
   const fingerprint = createHash("sha256").update(JSON.stringify([current.revision, columns, ownership, rows])).digest("hex");
   return { rows, issues, fingerprint, ownership };
@@ -144,12 +152,17 @@ async function intake(auth, body) {
       organizations: writable && scoped ? await destinations(auth) : [],
       mapping: writable ? await mapping(auth, name, null, columns) : null };
   }
-  if (action === "scan") {
+  if (action === "scan" || action === "trial") {
+    const trial = action === "trial";
+    if (trial && !auth.isAdmin) throw forbidden();
+    if (trial && body.revision !== current.revision) throw conflict();
+    const draft = trial ? normalize(body.rules, columns) : [];
     const rules = checkRules(current.rules, columns);
-    if (!rules.length) throw badRequest("管理员尚未设置规则");
-    const keys = [...new Set(rules.map((rule) => rule.key))];
+    if (!rules.length && !draft.length) throw badRequest("管理员尚未设置规则");
+    const keys = [...new Set([...rules, ...draft].map((rule) => rule.key))];
     const data = await analyze(auth, { className: name, columns: keys, filters: body.filters, sort: body.sort });
     const rows = data.rows.map((row) => Object.fromEntries(keys.map((key, index) => [key, row[index]])));
+    if (trial) return { total: rows.length, revision: current.revision, ...trialIssues(rows, rules, draft) };
     return { total: rows.length, revision: current.revision, issues: inspect(rows, rules) };
   }
   await authorizeAction(auth, name, "insert");

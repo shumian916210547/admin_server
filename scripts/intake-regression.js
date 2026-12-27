@@ -37,3 +37,15 @@ assert.equal(compare(clean, [], "overlay", columns).changed, false);
 assert.equal(compare(clean, [], "replace", columns).changes.filter((item) => item.action === "remove").length, 4);
 assert.throws(() => compare(clean, [{ key: "amount", kind: "max", value: "-1" }], "overlay", columns), { status: 400 });
 console.log("PASS 规则文件格式、目标映射、叠加与替换差异、无变化和矛盾阈值");
+
+const { trialIssues } = require("../services/intake-rules");
+const only = validateBatch({ keys: ["amount"], cells: [["无效"]] }, columns, [{ key: "amount", kind: "required" }]);
+assert.deepEqual(only.issues.map((item) => item.reason), ["类型或长度错误", "必填值缺失"]);
+const before = [{ key: "amount", kind: "min", value: "1" }, { key: "name", kind: "unique" }];
+const after = [{ key: "amount", kind: "min", value: "2" }];
+const result = trialIssues([{ name: "甲", amount: 0 }, { name: "甲", amount: 1 }], before, after);
+assert.equal(result.added, 1);
+assert.equal(result.resolved, 2);
+assert.equal(result.retained, 1);
+assert(!JSON.stringify(result).includes("甲"));
+console.log("PASS 单元格异常不重复提示缺失，变更阈值按同一问题比较，值不外发");
