@@ -6,7 +6,8 @@ initializeParse();
 const master = { useMasterKey: true };
 const LOGIN_ACTIVITY_CLASS = "LoginActivity";
 const ACTIVITY_LOOKBACK_DAYS = 30;
-const ACTIVITY_QUERY_LIMIT = 1_000;
+const { pool } = require("./workspace-db.service");
+const { HttpError } = require("../lib/http-error");
 let schemaReadyPromise = null;
 
 /**
@@ -88,18 +89,6 @@ async function ensureLoginActivitySchema() {
 }
 
 /**
- * 创建当前用户、当前租户范围内的活动查询，防止指标服务绕开租户边界。
- * @param {{company: Parse.Object, user: Parse.Object}} auth 认证中间件提供的可信会话上下文。
- * @returns {Parse.Query} 已绑定 Company 与 _User 指针条件的 Parse 查询对象。
- */
-function createActivityQuery(auth) {
-  const query = new Parse.Query(LOGIN_ACTIVITY_CLASS);
-  query.equalTo("company", auth.company);
-  query.equalTo("user", auth.user);
-  return query;
-}
-
-/**
  * 记录一次已经完成身份验证的登录，用于后续显示用户自己的登录趋势与活跃天数。
  * @param {{company: Parse.Object, user: Parse.Object}} auth 认证中间件提供的可信会话上下文。
  * @param {string} sessionId 当前 JWT 的 jti，仅用于匹配当前会话起点，不向浏览器返回。
@@ -113,27 +102,6 @@ async function recordLoginActivity(auth, sessionId) {
   activity.set("user", auth.user);
   activity.set("sessionId", sessionId);
   await activity.save(null, master);
-}
-
-/**
- * 按自然日统计一组登录记录，为首页七日趋势图提供稳定、有限的数据量。
- * @param {Parse.Object[]} activities 已按时间范围筛选的登录活动记录。
- * @param {Date} now 本次统计使用的统一当前时间。
- * @returns {Array<{date: string, label: string, count: number}>} 最近七日从早到晚的登录次数序列。
- */
-function buildWeeklyActivity(activities, now) {
-  const dayKeys = buildDayKeys(now, 7);
-  const countByDay = activities.reduce((counts, activity) => {
-    const key = toUtcDayKey(activity.createdAt);
-    counts.set(key, (counts.get(key) || 0) + 1);
-    return counts;
-  }, new Map());
-
-  return dayKeys.map((date) => ({
-    date,
-    label: `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`,
-    count: countByDay.get(date) || 0,
-  }));
 }
 
 /**
@@ -157,38 +125,59 @@ function calculateConsecutiveActiveDays(activeDayKeys, now) {
 }
 
 /**
- * 获取当前用户可见的登录统计。接口只返回汇总值，不返回其他用户、IP 或会话凭据。
- * @param {{company: Parse.Object, user: Parse.Object, sessionId: string}} auth 认证中间件提供的可信会话上下文。
- * @returns {Promise<{totalLogins: number, loginToday: number, activeDaysLast30: number, consecutiveActiveDays: number, currentSessionStartedAt: string | null, lastLoginAt: string | null, weeklyActivity: Array<{date: string, label: string, count: number}>, loginDays: string[]}>} 首页仪表盘所需的脱敏统计数据。
+ * 由经过认证的 BFF 读取私有统计类，固定 SQL 仅适用于本项目 Parse 的 PostgreSQL 适配器。
+ * @param {{company: Parse.Object,user: Parse.Object,sessionId:string}} auth 可信企业、本人指针与当前会话，绝不采纳请求查询串。
+ * @param {Date} now 请求的 UTC 统计基准，未来自然日不纳入。
+ * @returns {Promise<object[]>} 近 30 个自然日聚合与更早的一组，最多 31 行。数据库错误统一转为可重试的 503，不返回原始事件或内部标识。
+ */
+async function readDailyTotals(auth, now) {
+  try {
+    const result = await pool.query(
+      `SELECT CASE WHEN "createdAt" >= $4::timestamptz
+                   THEN to_char("createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD') END AS day,
+              count(*) AS hits, min("createdAt") AS first, max("createdAt") AS last,
+              min("createdAt") FILTER (WHERE "sessionId"=$3) AS started
+         FROM "LoginActivity"
+        WHERE "company"=$1 AND "user"=$2 AND "createdAt" < $5::timestamptz
+        GROUP BY 1`,
+      [auth.company.id, auth.user.id, auth.sessionId, utcDayStart(now, ACTIVITY_LOOKBACK_DAYS - 1), utcDayStart(now, -1)]
+    );
+    return result.rows;
+  } catch {
+    throw new HttpError(503, "ACTIVITY_UNAVAILABLE", "登录统计暂不可用，请稍后重试");
+  }
+}
+
+/**
+ * @param {{company:Parse.Object,user:Parse.Object,sessionId:string}} auth 已认证且在职的会话上下文。
+ * @returns {Promise<object>} 本人登录概览，保留原字段，新增连续 30 天 UTC 实际登录次数、首末时间。建表或查询失败向上抛出。
  */
 async function getDashboardOverview(auth) {
   await ensureLoginActivitySchema();
   const now = new Date();
-  const firstDay = utcDayStart(now, ACTIVITY_LOOKBACK_DAYS - 1);
-  const activityQuery = createActivityQuery(auth);
-  activityQuery.greaterThanOrEqualTo("createdAt", firstDay);
-  activityQuery.descending("createdAt");
-  activityQuery.limit(ACTIVITY_QUERY_LIMIT);
-
-  const totalQuery = createActivityQuery(auth);
-  const [activities, totalLogins] = await Promise.all([activityQuery.find(master), totalQuery.count(master)]);
-  const activeDayKeys = new Set(activities.map((activity) => toUtcDayKey(activity.createdAt)));
-  const currentDayKey = toUtcDayKey(now);
-  const currentSession = activities.find((activity) => activity.get("sessionId") === auth.sessionId);
-  const latestActivity = activities[0];
-  const weeklyActivity = buildWeeklyActivity(activities, now);
-  const loginDays = [...new Set(activities.map((activity) => toUtcDayKey(activity.createdAt)))].sort();
-
-  activeDayKeys.add(currentDayKey);
+  const rows = await readDailyTotals(auth, now);
+  const byDay = new Map(rows.map(row => [row.day, row]));
+  const dailyActivity = buildDayKeys(now, ACTIVITY_LOOKBACK_DAYS).map(date => {
+    const row = byDay.get(date);
+    return {
+      date, count: Number(row?.hits || 0),
+      firstAt: row?.first.toISOString() || null, lastAt: row?.last.toISOString() || null,
+    };
+  });
+  const loginDays = dailyActivity.filter(item => item.count > 0).map(item => item.date);
+  const activeDayKeys = new Set([...loginDays, toUtcDayKey(now)]);
+  const recent = dailyActivity.slice(-7);
   return {
-    totalLogins,
-    loginToday: weeklyActivity.at(-1)?.count || 0,
+    totalLogins: rows.reduce((sum, row) => sum + Number(row.hits), 0),
+    loginToday: recent.at(-1).count,
     activeDaysLast30: activeDayKeys.size,
     consecutiveActiveDays: calculateConsecutiveActiveDays(activeDayKeys, now),
-    currentSessionStartedAt: currentSession?.createdAt?.toISOString?.() || null,
-    lastLoginAt: latestActivity?.createdAt?.toISOString?.() || null,
-    weeklyActivity,
-    loginDays,
+    currentSessionStartedAt: rows.find(row => row.started)?.started.toISOString() || null,
+    lastLoginAt: rows.length ? new Date(Math.max(...rows.map(row => row.last.getTime()))).toISOString() : null,
+    weeklyActivity: recent.map(({ date, count }) => ({
+      date, label: Number(date.slice(5, 7)) + "/" + Number(date.slice(8, 10)), count,
+    })),
+    loginDays, dailyActivity,
   };
 }
 

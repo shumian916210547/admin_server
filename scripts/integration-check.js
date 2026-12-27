@@ -2227,6 +2227,7 @@ async function main() {
     await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
     await bytes("home");
     if (weatherTest) await weatherTest.verify();
+    if (process.env.ADMIN_TEST_ACTIVITY === "1") await require("./activity-browser")({ page, admin, other, api });
     if (process.env.ADMIN_TEST_FINDER === "1") await require("./finder-browser")({ page, admin, other, api });
     if (process.env.ADMIN_TEST_DESK === "1") await verifyDesk(admin, other, page);
     const ready = await api({}, "/api/readiness");
