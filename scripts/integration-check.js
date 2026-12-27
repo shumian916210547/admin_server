@@ -2098,6 +2098,13 @@ async function main() {
         upstream.on("error", () => { res.status(502).end(); });
         req.pipe(upstream);
       });
+      // 仅在隔离测试中使用配套 Web 手册的完整关闭示例，保持构建产物及业务代理不变。
+      if (process.env.ADMIN_TEST_WEATHER === "off") {
+        const example = path.resolve(dist, "../docs/config.restricted.example.js");
+        await fs.access(example);
+        /** @param {object} req 本地站点的配置请求。@param {object} res 仅发送公开示例。@returns {void} 读取错误交给 Express。 */
+        frontend.get("/config.js", (req, res) => res.sendFile(example));
+      }
       frontend.use(express.static(dist));
       frontend.use((req, res) => res.sendFile(path.join(dist, "index.html")));
       await listen(http.createServer(frontend), frontendPort);
@@ -2207,6 +2214,26 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", serviceWorkers: "block" });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    const restricted = process.env.ADMIN_TEST_WEATHER === "off";
+    let externalRequests = 0;
+    let locationRequests = 0;
+    if (restricted) {
+      // 不记录地址、请求头或坐标。只允许临时配套站点的 HTTP 流量，所有其他网络请求先计数再拦截。
+      /** @param {object} route 浏览器测试的每次 HTTP 请求。@returns {Promise<void>} 仅放行临时站点，拦截失败则测试失败。 */
+      await page.context().route(/^https?:/, route => {
+        if (new URL(route.request().url()).origin === process.env.PUBLIC_ORIGIN) return route.continue();
+        externalRequests += 1;
+        return route.abort("blockedbyclient");
+      });
+      // 无参数的隔离浏览器计数器，只在本次进程内累加定位调用次数，无法注册则终止测试。
+      await page.exposeFunction("recordLocationAttempt", () => { locationRequests += 1; });
+      // 每个测试文档在应用运行前安装无参数探针，调用仅上报尝试，不读取设备位置。
+      await page.addInitScript(() => {
+        for (const name of ["getCurrentPosition", "watchPosition"]) {
+          Object.defineProperty(navigator.geolocation, name, { value: () => window.recordLocationAttempt() });
+        }
+      });
+    }
     const weatherTest = process.env.ADMIN_TEST_WEATHER === "1" ? await require("./weather-fixture")(page) : null;
     await page.goto(`${process.env.PUBLIC_ORIGIN}/login`);
     /** @param {string} stage 阶段。 @returns {Promise<void>} 仅汇总同源构建产物解码字节数，不记录地址、凭据、业务值。 */
@@ -2230,6 +2257,17 @@ async function main() {
     await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
     await bytes("home");
     if (weatherTest) await weatherTest.verify();
+    if (restricted) {
+      assert(await page.evaluate(() => {
+        const { weather, mapEnabled } = window.__SHUMIAN_CONFIG__;
+        return [weather.enabled, weather.allowDevice, weather.allowIp, mapEnabled].every(flag => flag === false);
+      }));
+      const response = page.waitForResponse(res => res.url().endsWith("/api/dashboard/overview"));
+      await page.getByRole("button", { name: "刷新概览", exact: true }).click();
+      assert.equal((await response).status(), 200);
+      assert.equal(await page.locator(".weather-card,.location-panel").count(), 0);
+      console.log("PASS 从登录前使用手册的关闭示例，概览刷新 200，天气和地图均未挂载");
+    }
     if (process.env.ADMIN_TEST_ACTIVITY === "1") await require("./activity-browser")({ page, admin, other, api });
     if (process.env.ADMIN_TEST_FINDER === "1") await require("./finder-browser")({ page, admin, other, api });
     if (process.env.ADMIN_TEST_DESK === "1") await verifyDesk(admin, other, page);
@@ -2281,6 +2319,11 @@ async function main() {
       }
     }
     if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_RECORDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
+    if (restricted) {
+      assert.equal(externalRequests, 0);
+      assert.equal(locationRequests, 0);
+      console.log("PASS 登录至授权页面跨源 HTTP 与设备定位尝试均为零");
+    }
     if (process.env.ADMIN_TEST_ROSTER === "1") await require("./roster-browser")({ admin, api, other, page, login });
     if (process.env.ADMIN_TEST_DIAGNOSTICS === "1") await require("./schema-health-browser")({page,api,admin,other});
     if (process.env.ADMIN_TEST_ORG_DIRECTORY === "1") await require("./organization-browser")({ admin, other, page, api });
