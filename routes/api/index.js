@@ -345,6 +345,17 @@ router.post(
 router.use(authenticate);
 
 /**
+ * @param {import("express").Request} req 当次已认证会话、业务表和私人输出方案操作。
+ * @param {import("express").Response} res 禁止缓存。 @returns {Promise<void>} 只读写本人方案，错误由统一中间件处理。
+ */
+router.post("/export-presets", csrfGuard, rateLimit({
+  windowMs: 60000, limit: 30, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "PRESET_BUSY", message: "操作频繁，请稍后再试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await require("../../services/export-presets").presets(req.auth, req.body), requestId: req.requestId });
+}));
+
+/**
  * @param {import("express").Request} req 已认证管理员，body 只能含本人模板动作、名称、标识、版本与标量字段。
  * @param {import("express").Response} res 返回个人配置，禁止缓存。
  * @returns {Promise<void>} 仅保存本人模板。无建表和授权副作用，权限及版本错误交统一处理。

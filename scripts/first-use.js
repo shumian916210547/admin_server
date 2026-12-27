@@ -587,6 +587,10 @@ module.exports = async function firstUse(browser) {
       await require("./report-browser").material({ page, width, click, fill, button, dialog, press });
       measure("按状态补货试算");
     }
+    if (process.env.ADMIN_TEST_PRESETS === "1") {
+      await require("./preset-browser").check({ page, width, button, dialog, click, fill, press });
+      measure("个人交付方案");
+    }
     if (process.env.ADMIN_TEST_OUTPUT === "1") {
       await require("./output-browser").handover({ page, width, button, dialog, click, fill });
       measure("只读交接");
