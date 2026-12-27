@@ -5,6 +5,7 @@ const { config } = require("../config/env");
 
 let initialized = false;
 
+/** @returns {object} 初始化仅供服务端使用的 Parse SDK，配置不完整时由环境校验阻断。 */
 function initializeParse() {
   if (initialized) return Parse;
 
@@ -20,6 +21,7 @@ function initializeParse() {
   return Parse;
 }
 
+/** @returns {ParseServer} 仅内部挂载，由调用方启动并处理配置或数据库错误，不开放 LiveQuery 入口。 */
 function createParseServer() {
   initializeParse();
 
@@ -33,6 +35,8 @@ function createParseServer() {
     serverURL: config.parse.serverUrl,
     directAccess: false,
     enforcePrivateUsers: true,
+    // 显式维持 9.x 的保守订阅规则，升级后也不凭角色类权限开放订阅。
+    enableLiveQueryClassLevelPermissionRoles: false,
     allowClientClassCreation: false,
     maxUploadSize: `${Math.ceil(config.upload.maxBytes / 1024 / 1024)}mb`,
     fileUpload: { allowedFileUrlDomains: [] },
