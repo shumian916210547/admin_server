@@ -871,6 +871,18 @@ async function verifyViews(admin, other, page, company, route) {
   assert.equal((await api(admin, endpoint, { method: "POST", csrf: false, body })).status, 403);
   assert.equal((await api(admin, "/api/account/views/AdminSession")).status, 403);
   assert.equal((await api(other, endpoint)).status, 404);
+  if (process.env.ADMIN_TEST_CARDS === "1") {
+    const preset = { mode: "cards", brief: 2, group: "name" };
+    for (const cards of [{ ...preset, mode: "script" }, { ...preset, group: "amount" }, { ...preset, group: "company" },
+      { ...preset, brief: 1 }, { ...preset, keys: ["name"] }, { ...preset, group: ["name"] }]) {
+      assert.equal((await api(admin, endpoint, { method: "POST", body: { ...body, cards } })).status, 400);
+    }
+    assert.equal((await api(admin, endpoint, { method: "POST", body: {
+      ...body, cards: preset, view: { ...view, columns: ["amount"] },
+    } })).status, 400);
+    assert.equal((await api(other, endpoint, { method: "POST", body: { ...body, cards: preset } })).status, 404);
+    console.log("PASS 卡片布局拒绝错类型、非显示列、非法摘要长度、附加字段和其他企业");
+  }
   for (const bad of [{ columns: ["company"] }, { where: { amount: [3, 0] } }, { where: { name: { $ne: "x" } } },
     { columns: ["name", "name"] }, { pageSize: 1 }, { where: { unknown: "x" } }, { sort: { field: "company", direction: "asc" } }]) {
     assert.equal((await api(admin, endpoint, { method: "POST", body: { ...body, view: { ...view, ...bad } } })).status, 400);

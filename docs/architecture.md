@@ -249,3 +249,7 @@ POST /api/data/analysis/report 走认证、CSRF、企业和用户联合限流（
 GET /api/account/sessions 默认保留当前加其他 50 条的兼容响应，支持 scope=active、idle、expiring、revoked 与 page=1 至 200。当前记录独立校验，其余按本人、当前企业、状态与服务端时间约束，每页最多取 51 条决定是否有下一页。只取摘要字段，不读取含内部会话标识的整行，退出说明只允许固定分类。禁止缓存。按页偏移，加载期间变动可能跨页重复或移位。
 
 POST /api/account/sessions/revoke 保留 CSRF、本人、企业及当前会话排除。新客户端按 objectIds 顺序带上 activity 时间数组，实际活动与所见不同则整批拒绝，需重新核对。最多 50 个会话，在一次 Parse 事务内保存撤销标记。时间检查与事务之间仍有并发窗口，旧调用省略 activity 延续原行为。未提供管理员代查入口。
+
+## 业务卡片
+
+复用工作区的用户、租户和表作用域及 revision 乐观锁，保存展现配置 cards，与 view 同级。只接收 cards 或 narrow 模式、0/2/4 首屏列数和空分组或可见的 String/Boolean 标量列。拒绝密码列卡片、隐藏分组、富文本及上传分组和附加属性。读时重新核对 schema。配置不提交业务值，不改变 Parse 查询、写权限、排序、组织过滤或下载字段。只在能力位 cardLayouts 为真时提供编辑。旧版忽略展现配置，重存可能覆盖该偏好。无新表、无新迁移。

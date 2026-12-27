@@ -263,6 +263,8 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    const cards = process.env.ADMIN_TEST_CARDS === "1";
+    if (cards) await require("./card-browser").preview({ page, width, button, dialog, click });
     if (process.env.ADMIN_TEST_SEARCH === "1") {
       await require("./search-browser")({ page, width, button, dialog, click, fill, press });
       measure("检索与恢复");
@@ -992,6 +994,11 @@ module.exports = async function firstUse(browser) {
     }
     await fill(dialog().getByPlaceholder("视图名称，如待处理订单"), "待复核物料");
     for (const key of ["所属组织", "更新日期"]) await click(dialog().getByText(key, { exact: true }));
+    if (cards) {
+      await dialog().getByLabel("阅读方式").selectOption("cards");
+      await dialog().getByLabel("卡片分组").selectOption("status");
+      await dialog().getByLabel("卡片首屏列数").selectOption("2");
+    }
     await click(button("保存新视图", dialog()));
     await click(button("设为默认", dialog()));
     await button("取消默认", dialog()).waitFor();
@@ -1003,6 +1010,7 @@ module.exports = async function firstUse(browser) {
       : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
     await login("ledger-reader", password, second);
     await navigate(target);
+    if (cards) await require("./card-browser").restored({ page, width, button, dialog, click });
     await page.getByText(/共\s*2\s*条/).first().waitFor();
     const data = page.locator(".common-table__data");
     await data.getByText("垫片", { exact: true }).first().waitFor();

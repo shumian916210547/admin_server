@@ -63,6 +63,22 @@ function validateView(input, fields) {
 }
 
 /**
+ * @param {object|undefined} cards 同一私有视图的卡片展示偏好，不改变筛选语义。
+ * @param {object} view 已验证视图。 @param {object} fields 当前企业可见字段。
+ * @returns {object|undefined} 缺省为标准表格，分组只限展示的短标量列。禁止口令列。
+ */
+function cardLayout(cards, view, fields) {
+  if (cards === undefined) return;
+  shape(cards, ["mode", "group", "brief"]);
+  const { mode, group, brief } = cards;
+  const allowed = group === null || (typeof group === "string" && view.columns.includes(group) &&
+    ["String", "Boolean"].includes(fields[group]?.type) && !["ElInputPassword", "RichTextEditor", "ElUpload"].includes(fields[group].editComponent));
+  if (!allowed || !["cards", "narrow"].includes(mode) || ![0, 2, 4].includes(brief) ||
+      view.columns.some((key) => fields[key].editComponent === "ElInputPassword")) throw badRequest("请检查卡片范围与可见分组列");
+  return { mode, group, brief };
+}
+
+/**
  * 在每次读取时标记失效视图，禁止返回已移除字段的历史条件。
  * @param {object} snapshot 受公司、账号和表隔离的快照。 @param {object} fields 当前授权元数据。
  * @returns {object} 给本人使用的视图列表，无写入。非验证错误继续上抛。
@@ -73,13 +89,14 @@ function present({ revision, content }, fields) {
     try {
       validateView(item.view, fields);
       if (Object.keys(item.types).some((key) => item.types[key] !== fields[key]?.type)) throw badRequest("字段类型变更");
-      items.push({ id: item.id, name: item.name, view: item.view });
+      const cards = cardLayout(item.cards, item.view, fields);
+      items.push({ id: item.id, name: item.name, view: item.view, ...(cards ? { cards } : {}) });
     } catch (error) {
       if (!(error instanceof HttpError) || error.status !== 400) throw error;
       items.push({ id: item.id, name: item.name, stale: true });
     }
   }
-  return { revision, defaultId: content.defaultId || null, items };
+  return { revision, defaultId: content.defaultId || null, items, cardLayouts: true };
 }
 
 /**
@@ -93,7 +110,7 @@ async function tableViews(auth, className, command) {
   const scope = "table:" + className;
   const state = await preferences(auth, scope);
   if (command === undefined) return present(state, fields);
-  shape(command, ["revision", "action", "id", "name", "view"]);
+  shape(command, ["revision", "action", "id", "name", "view", "cards"]);
   const { revision, action, id, name, view } = command;
   if (revision !== state.revision) throw conflict();
   const items = state.content.items || [];
@@ -114,10 +131,11 @@ async function tableViews(auth, className, command) {
   }
   if (action === "create" || action === "replace") {
     validateView(view, fields);
+    const cards = cardLayout(command.cards, view, fields);
     const keys = [...view.columns, ...Object.keys(view.where)];
     const types = Object.fromEntries(keys.map((key) => [key, fields[key].type]));
-    if (action === "create") items.push({ id: randomUUID(), name: name.trim(), view, types });
-    else Object.assign(items[index], { view, types });
+    if (action === "create") items.push({ id: randomUUID(), name: name.trim(), view, types, cards });
+    else Object.assign(items[index], { view, types, cards });
   } else if (action === "rename") {
     items[index].name = name.trim();
   } else if (action === "delete") {
