@@ -570,6 +570,10 @@ module.exports = async function firstUse(browser) {
     const table = page.locator(".common-table__data");
     await table.getByText("支架", { exact: true }).first().waitFor();
     for (const label of ["新建", "修改", "删除"]) assert.equal(await button(label).count(), 0);
+    if (process.env.ADMIN_TEST_CALENDAR_REPORT === "1") {
+      await require("./calendar-browser").material({ page, width, click, fill, button, dialog, press });
+      measure("日期对账与交接");
+    }
     if (process.env.ADMIN_TEST_REPORTS === "1") {
       await require("./report-browser").material({ page, width, click, fill, button, dialog, press });
       measure("按状态补货试算");

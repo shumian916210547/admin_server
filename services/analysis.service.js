@@ -4,6 +4,7 @@ const { badRequest, HttpError } = require("../lib/http-error");
 const { isTextSelection } = require("./text-selection");
 const { businessFields, queryRecords } = require("./parse-data.service");
 
+const { columnType } = require("./calendar-report");
 const { projection, calculate } = require("./report-rules");
 const reserved = new Set(["company", "organization", "operation", "ACL", "objectId", "authData", "sessionToken", "password", "constructor", "prototype"]);
 /** @param {object} field 授权字段定义。 @returns {boolean} 仅允许简单类型，不展开指针。 */
@@ -54,7 +55,7 @@ async function analyze(auth, input, options = {}) {
   const { className, columns, filters = [], sort } = input || {};
   const fields = await businessFields(auth, className);
   const allowed = new Set(Object.keys(fields).filter((key) =>
-    /^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) && !reserved.has(key) && isScalar(fields[key])));
+    /^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) && !reserved.has(key) && fields[key].editComponent !== "ElInputPassword" && isScalar(fields[key])));
   if (Object.keys(input).some((key) => !["className", "columns", "filters", "sort"].includes(key)) ||
     !Array.isArray(columns) || !columns.length || columns.length > 24 || new Set(columns).size !== columns.length ||
     columns.some((key) => !allowed.has(key) || !fields[key].isTable) || !Array.isArray(filters) || filters.length > 40) {
@@ -62,9 +63,9 @@ async function analyze(auth, input, options = {}) {
   }
   const reporting = !!options.report;
   const bound = reporting ? 2000 : 500;
-  if (reporting && columns.some((key) => fields[key].editComponent === "ElInputPassword" ||
-      (key === options.report.group ? !["String", "Boolean"].includes(fields[key].type) : fields[key].type !== "Number"))) {
-    throw badRequest("汇总需要数字列，分组需要文本或是非列");
+  if (reporting && columns.some((key) =>
+      (key === options.report.group ? !["String", "Boolean"].includes(fields[key].type) : fields[key].type !== columnType(options.report, key)))) {
+    throw badRequest("请按模型选择日期或数字列，分组需要文本或是非列");
   }
   const checked = filters.map((item) => {
     const { field, operator, value } = item || {};
