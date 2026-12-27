@@ -40,6 +40,7 @@ const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
+const { review } = require("../../services/review.service");
 const { setup } = require("../../services/setup.service");
 const { intake } = require("../../services/intake.service");
 const { analyze } = require("../../services/analysis.service");
@@ -338,6 +339,18 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * 动态业务复核，认证、CSRF 和用户限流后进入领域服务。
+ * @param {import("express").Request} req 操作体含 className、action 和有限筛选项。
+ * @param {import("express").Response} res 不缓存。 @returns {Promise<void>} 服务内复核权限，只写复核私有表。
+ */
+router.post("/review", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 100, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "REVIEW_BUSY", message: "操作过多，请稍后重试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await review(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * 仅企业管理员可操作本人的开通进度与只读诊断。

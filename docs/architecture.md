@@ -127,3 +127,9 @@ flowchart LR
 ### 业务页开通与诊断
 
 `POST /api/account/setup` 经过 authenticate、csrfGuard、账户限流和企业管理员检查。read/start/finish 使用本人 page-setup 版本及业务类名，变更要求当前 revision。diagnose 只接受当前版本及本企业成员 ID，复核实时身份、岗位关联、组织范围和四项 authorizeAction。无成员登录、密码或业务数据返回，无越权代办。`ADMIN_TEST_SETUP=1 ADMIN_TEST_VIEWS=1` 测边界，另在 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_SETUP=1` 下从原始初始化进入浏览器。
+
+### 业务复核
+
+`POST /api/review` 在认证后执行 CSRF、限流、企业业务表校验。申请、消息和事件都在私有工作区 003，申请与结论通过条件更新和 PostgreSQL 事务绑定事件及收件箱。仅管理员配置、审批、查看企业队列和事件，禁止自审。普通成员只能处理本人申请和通知。请求先按企业、表、本人或管理身份限定，再按当前 queryRecords 过滤原业务记录。事件不存放完整业务行，审计说明及人员标识属于企业内部数据。业务表与复核的时间戳检查没有跨服务锁。事件无修改接口，不提供数据库管理员级防篡改保证。
+
+`ADMIN_TEST_FLOW=1 npm run test:integration` 验证状态冲突、跨企、撤权和消息。另加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 执行双账号送审、真实 CSV 与站内消息路径。宽度 390 和 1440 分开运行。
