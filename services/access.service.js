@@ -169,7 +169,21 @@ async function list(auth, body) {
     sql += filter === "history" ? " ORDER BY created_at DESC,id" : " ORDER BY due_at,id";
   }
   const rows = await read(sql + " LIMIT 21 OFFSET $2", args);
-  return { items: rows.slice(0, 20), more: rows.length > 20 };
+  const items = rows.slice(0, 20);
+  // 先分页再关联，按本企业最多两次查询取当前名称。保留原标识，避免把同名当成同一人。
+  if (auth.isAdmin && items.length) {
+    const [people, pages] = await Promise.all([
+      tenant(auth, "_User").containedIn("objectId", [...new Set(items.map((row) => row.person))]).select("name").find(master),
+      tenant(auth, "Route").containedIn("objectId", [...new Set(items.map((row) => row.page_id))]).select("name", "targetClass").find(master),
+    ]);
+    for (const row of items) {
+      const person = people.find((item) => item.id === row.person);
+      const page = pages.find((item) => item.id === row.page_id && item.get("targetClass") === row.class_name);
+      row.memberName = String(person?.get("name") || row.person).slice(0, 60);
+      row.pageName = String(page?.get("name") || row.class_name).slice(0, 80);
+    }
+  }
+  return { items, more: rows.length > 20 };
 }
 
 /**

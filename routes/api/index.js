@@ -40,6 +40,7 @@ const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
+const { records: recordWorkspace } = require("../../services/records.service");
 const { access } = require("../../services/access.service");
 const { boards } = require("../../services/boards.service");
 const { review } = require("../../services/review.service");
@@ -341,6 +342,17 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * @param {import("express").Request} req 当前会话与表，个人分组或单条讨论动作。
+ * @param {import("express").Response} res 不缓存结果。 @returns {Promise<void>} 按账号限流，错误交统一中间件。
+ */
+router.post("/records", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 60, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "RECORDS_BUSY", message: "请稍后再试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await recordWorkspace(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * @param {import("express").Request} req 当前身份、权限核验或流程操作。
