@@ -34,23 +34,26 @@ async function formQuality({ auth, name, columns, current }, body) {
       keys.some((key) => !Object.hasOwn(values, key) || !scalar(columns.find((col) => col.key === key).type, values[key]))) {
     throw badRequest("请核对企业规则引用的列，日期须为 UTC，文本最长 4096 字符");
   }
-  /** @param {string} field 规则列或原行主键。 @param {unknown} value 已验标量。 @returns {Promise<object[]>} 当前可见范围内最多两条版本，无整表计数。 */
-  async function matches(field, value) {
-    const filters = [{ field, operator: "equalTo", value }];
+  /** @param {object[]} terms 规则列或原行主键及已验标量组成的条件对。 @returns {Promise<object[]>} 当前可见范围内最多两条版本，无整表计数。 */
+  async function matches(terms) {
+    const filters = terms.map(([field, value]) => ({ field, operator: "equalTo", value }));
     const result = await queryRecords(auth, { className: name, filters, select: ["updatedAt"], limit: 2 }, { count: false });
     return result.data;
   }
   if (mode === "edit") {
     if (typeof objectId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(objectId) || typeof updatedAt !== "string") throw badRequest("缺少原行版本");
-    const [row] = await matches("objectId", objectId);
+    const [row] = await matches([["objectId", objectId]]);
     if (!row || row.updatedAt !== updatedAt) throw new HttpError(409, "FORM_VERSION", "原记录已变化或已不可见，请先核对最新版");
   }
   const issues = inspect([values], rules).map(({ key, reason }) => ({ key, reason }));
-  for (const { key, kind } of rules) {
-    if (kind !== "unique" || blank(values[key])) continue;
-    const value = columns.find(col => col.key === key).type === "Date" ? { __type: "Date", iso: values[key] } : values[key];
-    const found = await matches(key, value);
-    if (found.some(row => row.objectId !== objectId)) issues.push({ key, reason: "当前可见范围内有其他记录使用同值" });
+  for (const { key, kind, value } of rules) {
+    if (!["unique","pairUnique"].includes(kind)) continue;
+    const fields = kind === "unique" ? [key] : [key, value];
+    if (fields.some(field => blank(values[field]))) continue;
+    const found = await matches(fields.map(field => [field, columns.find(col => col.key === field).type === "Date" ?
+      { __type: "Date", iso: values[field] } : values[field]]));
+    if (found.some(row => row.objectId !== objectId)) issues.push({ key, reason: kind === "unique" ?
+      "当前可见范围内有其他记录使用同值" : "当前可见范围内有其他记录使用同一组合" });
   }
   return { revision, issues };
 }

@@ -377,6 +377,7 @@ module.exports = async function firstUse(browser) {
       await click(button("试算当前查询", panel));
       await panel.getByText(/试算 3 条，新增 0 项，解除 1 项/).waitFor();
       await click(button("放弃修改", panel));
+      if (process.env.ADMIN_TEST_BUSINESS_RULES === "1") await require("./business-rules-check").browser({ panel,page,click,button,fill,width });
       const column = panel.getByLabel("规则字段");
       const mode = panel.getByLabel("检查方式");
       assert.equal(await mode.first().locator("option[value=prefix]").count(), 0);

@@ -96,3 +96,28 @@ const rejected = ["ElUpload", "RichTextEditor", "ElInputPassword"].map((editComp
 rejected.push({ type: "Number", isTable: true, editComponent: "ElInputNumber", componentOption: { disabled: true } });
 assert.deepEqual(columnsOf(Object.fromEntries(rejected.map((field, i) => ["item" + i, field]))), []);
 console.log("PASS 非保留字段名下的密码、文件、富文本及禁用列不接受标量导入");
+
+{
+  const business = checkRules([
+    { key: "name", kind: "code", value: "AA-999" }, { key: "name", kind: "plainText" },
+    { key: "day", kind: "monthEnd" }, { key: "amount", kind: "either", value: "day" },
+    { key: "amount", kind: "whenTrue", value: "active" }, { key: "active", kind: "pairUnique", value: "amount" },
+  ],columns);
+  const ok = { name: "AZ-001", day: "2028-02-29T23:59:59.999Z", active: false, amount: 0 };
+  assert.deepEqual(inspect([ok],business),[]);
+  assert.equal(inspect([ok,ok,ok],business).length,3);
+  const issues = inspect([{ active: true, name: "ab-9\u200B0" }, { day: "2028-02-28T00:00:00.000Z" }],business);
+  assert.equal(issues.length,5);
+  assert(!inspect([{ active: false }],business).some(row => row.reason.includes("为是")));
+  const same = checkRules([{ key: "name", kind: "same", value: "confirm" }],[...columns,{ key: "confirm", type: "String" }]);
+  assert.equal(inspect([{ name: "A", confirm: "a" },{ name: "A", confirm: "A" }],same).length,1);
+  for (const rule of [{ key: "day", kind: "same", value: "name" }, { key: "name", kind: "whenTrue", value: "day" },
+    { key: "name", kind: "code", value: ".*" }, { key: "name", kind: "code", value: "A".repeat(65) },
+    { key: "day", kind: "pairUnique", value: "name" }]) {
+    assert.throws(() => checkRules([...business,rule],columns), { status: 400 });
+  }
+  assert.throws(() => checkRules([{ key: "name", kind: "code", value: "A+" }],columns), { status: 400 });
+  assert.equal(inspect([{}],[{ key: "toString", kind: "required" }]).length,1);
+  assert.equal(inspect([{ amount: 0 }],[{ key: "amount", kind: "exclusive", value: "valueOf" }]).length,0);
+  console.log("PASS 组合查重首行与零否、条件必填与备选、同型确认、闰年月末、固定编码、不可见字符和原型同名空值");
+}

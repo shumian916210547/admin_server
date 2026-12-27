@@ -862,6 +862,7 @@ async function verifyIntake(admin, other, reader, company) {
     console.log("PASS 扩展规则管理员保存、只读检查、禁止保留列、异常无预检票、导出回读和回退旧规则生成版本 6");
     console.log("PASS 规则历史、跨企/只读/CSRF、异名移交、预览篡改、并发提交和恢复生成新版本");
   }
+  if (process.env.ADMIN_TEST_BUSINESS_RULES === "1") await require("./business-rules-check").check({ send, admin, other, reader, api });
   console.log("PASS 质量规则版本与授权行检查，映射复用、匿名/跨企/只读/CSRF、篡改、同票并发、真实批量事务和回执");
 }
 

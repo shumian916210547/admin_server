@@ -64,7 +64,7 @@ async function preflight({ auth, name, columns, policy: current, scoped }, body)
   } else if (body.organization) throw badRequest("此表未启用组织范围");
   for (const { key } of rules.filter((rule) => rule.kind === "unique")) {
     const type = columns.find((field) => field.key === key).type;
-    const remaining = new Set(rows.map((row) => row[key]).filter((value) => value != null));
+    const remaining = new Set(rows.filter(row => Object.hasOwn(row, key)).map((row) => row[key]).filter((value) => value != null));
     const existing = new Set();
     // 每次只查尚未命中的值。极端倾斜时至多 20 次，单次最多 32 条，取满再查剩余集合，不下载全表或统计无关总量。
     while (remaining.size) {
@@ -81,6 +81,24 @@ async function preflight({ auth, name, columns, policy: current, scoped }, body)
     rows.forEach((row, index) => {
       if (existing.has(row[key])) issues.push({ line: index + 1, key, reason: "当前授权范围内已有同值" });
     });
+  }
+  const pair = rules.find(rule => rule.kind === "pairUnique");
+  if (pair) {
+    // 按完整二元组去重再精确查询，禁止用两个独立包含条件推断组合已存在。每批最多 20 次，各取一条版本。
+    const keys = [pair.key, pair.value];
+    const types = keys.map(key => columns.find(col => col.key === key).type);
+    const seen = new Map();
+    for (const [i, row] of rows.entries()) {
+      if (!keys.every(key => Object.hasOwn(row, key))) continue;
+      const tuple = JSON.stringify(keys.map(key => row[key]));
+      if (!seen.has(tuple)) {
+        const filters = keys.map((field, index) => ({ field, operator: "equalTo",
+          value: types[index] === "Date" ? { __type: "Date", iso: row[field] } : row[field] }));
+        const result = await queryRecords(auth, { className: name, filters, select: ["updatedAt"], limit: 1 }, { count: false });
+        seen.set(tuple, result.data.length > 0);
+      }
+      if (seen.get(tuple)) issues.push({ line: i + 1, key: pair.key, reason: "当前授权范围内已有相同组合" });
+    }
   }
   const fingerprint = createHash("sha256").update(JSON.stringify([current.revision, columns, ownership, rows])).digest("hex");
   return { rows, issues, fingerprint, ownership };
@@ -152,7 +170,7 @@ async function intake(auth, body) {
     catch (error) { if (error.status === 403) writable = false; else throw error; }
     const scoped = await isOrganizationScopedClass(name);
     writable = writable && !incompatible;
-    return { extendedRules: true, columns, policy: current, writable, incompatible, admin: auth.isAdmin, scoped,
+    return { businessRules: true, extendedRules: true, columns, policy: current, writable, incompatible, admin: auth.isAdmin, scoped,
       organizations: writable && scoped ? await destinations(auth) : [],
       mapping: writable ? await mapping(auth, name, null, columns) : null };
   }

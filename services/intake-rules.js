@@ -45,6 +45,7 @@ function convert(text, type, strict = true) {
 function checkRules(rules, columns) {
   if (!Array.isArray(rules) || rules.length > 12) throw badRequest("每张表最多 12 条质量规则");
   const seen = new Set();
+  if (rules.filter(item => item?.kind === "pairUnique").length > 1) throw badRequest("每张表最多一个组合查重规则");
   return rules.map((rule) => {
     const { key, kind, value = "" } = rule || {};
     const column = columns.find((item) => item.key === key);
@@ -53,7 +54,9 @@ function checkRules(rules, columns) {
     if (!column || seen.has(target) || typeof value !== "string" || value.length > 160 || !value.isWellFormed() || value.includes("\u0000")) throw badRequest("规则字段已变化、重复或参数过长，请重新配置");
     seen.add(target);
     if (linked.has(kind)) return pair(rule, columns);
-    if (column.type === "Date" && kind === "weekday") return { key, kind, value: "" };
+    if (column.type === "String" && kind === "code" && /^[A9./_-]{1,64}$/.test(value) && /[A9]/.test(value)) return { key, kind, value };
+    if (column.type === "String" && kind === "plainText") return { key, kind, value: "" };
+    if (column.type === "Date" && ["weekday", "monthEnd"].includes(kind)) return { key, kind, value: "" };
     if (column.type === "String" && kind === "prefix" && value.trim() && !/[\x00-\x1f\x7f]/.test(value)) {
       return { key, kind, value: value.trim() };
     }
@@ -78,7 +81,7 @@ function inspect(rows, rules) {
   for (const { key, kind, value } of rules) {
     const seen = new Map();
     rows.forEach((row, index) => {
-      const item = row[key];
+      const item = Object.hasOwn(row, key) ? row[key] : undefined;
       const empty = blank(item);
       let reason = evaluate({ key, kind, value }, row);
       if (empty && kind === "required") reason = "必填值缺失";
@@ -87,13 +90,14 @@ function inspect(rows, rules) {
         if (kind === "max" && item > Number(value)) reason = "超过最大值 " + value;
         if (kind === "length" && Array.from(item).length > Number(value)) reason = "字符数超过 " + value;
         if (kind === "oneOf" && !value.split("|").includes(item)) reason = "不在允许的取值中";
-        if (kind === "unique") {
-          if (seen.has(item)) {
-            const first = seen.get(item);
-            if (first !== null) issues.push({ line: first, key, reason: "范围内重复" });
-            seen.set(item, null);
-            reason = "范围内重复";
-          } else seen.set(item, index + 1);
+        if (kind === "unique" || (kind === "pairUnique" && Object.hasOwn(row, value) && !blank(row[value]))) {
+          const identity = kind === "unique" ? item : JSON.stringify([item, row[value]]);
+          if (seen.has(identity)) {
+            const first = seen.get(identity);
+            reason = kind === "unique" ? "范围内重复" : "与 " + value + " 的组合重复";
+            if (first !== null) issues.push({ line: first, key, reason });
+            seen.set(identity, null);
+          } else seen.set(identity, index + 1);
         }
       }
       if (reason) issues.push({ line: index + 1, key, reason });
