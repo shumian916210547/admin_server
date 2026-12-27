@@ -26,10 +26,7 @@ async function guardRow(auth, className, id, action) {
     client = await pool.connect();
     client.on("error", disconnected);
     await client.query("BEGIN");
-    const result = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS locked", [
-      JSON.stringify(["business", auth.companyId, className, id]),
-    ]);
-    locked = result.rows[0].locked;
+    locked = await tryRowLock(client, auth, className, id);
   } catch {
     client?.off("error", disconnected);
     client?.release(true);
@@ -47,4 +44,16 @@ async function guardRow(auth, className, id, action) {
   }
 }
 
-module.exports = { guardRow };
+/**
+ * @param {object} client 调用方持有的事务连接。 @param {object} auth 已授权会话。
+ * @param {string} className 业务表。 @param {string} id 行标识。
+ * @returns {Promise<boolean>} 编辑、删除与送审、同意共用同一行锁，事务结束时自动释放。
+ */
+async function tryRowLock(client, auth, className, id) {
+  const result = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS locked", [
+    JSON.stringify(["business", auth.companyId, className, id]),
+  ]);
+  return result.rows[0].locked;
+}
+
+module.exports = { guardRow, tryRowLock };

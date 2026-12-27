@@ -3,6 +3,7 @@ const { randomUUID } = require("node:crypto");
 const { badRequest, forbidden, notFound, HttpError } = require("../lib/http-error");
 const { businessFields, queryRecords } = require("./parse-data.service");
 const { pool, conflict } = require("./workspace-db.service");
+const { tryRowLock } = require("./row-guard.service");
 const { inputs, filter, readableColumns } = require("./review-rules");
 
 /**
@@ -71,11 +72,23 @@ async function configure(ctx, data) {
   });
 }
 
+/**
+ * @param {object} db 本次复核事务。 @param {object} ctx 经授权的表及用户。 @param {string} rowId 原记录。
+ * @returns {Promise<string>} 取得互斥锁后按最新组织范围重查版本。不等待占用此行的写入，也不再借工作区连接。
+ */
+async function lockedVersion(db, ctx, rowId) {
+  const locked = await tryRowLock(db, ctx.auth, ctx.name, rowId);
+  const row = (await visible(ctx, [rowId])).get(rowId);
+  if (!row || typeof row.updatedAt !== "string") throw notFound("原记录不可访问");
+  // 先确认当前可见性，避免从争用提示推测其他组织的记录活动。
+  if (!locked) throw new HttpError(409, "ROW_BUSY", "原记录正在保存，请稍后重新核对");
+  return row.updatedAt;
+}
+
 /** @param {object} ctx 当前有查询权限的申请人。 @param {object} data 原记录、版本、事由及类型。 @returns {Promise<object>} 仅在管理员明确开启时创建独立申请。同一人同一行限一张在办。 */
 async function submit(ctx, data) {
-  const source = await original(ctx, data.rowId);
-  if (source.version !== data.version) throw conflict();
   return transact(async (db) => {
+    if (await lockedVersion(db, ctx, data.rowId) !== data.version) throw conflict();
     const policy = (await db.query("SELECT enabled,hours,revision FROM admin_workspace.review_policy WHERE company_id=$1 AND class_name=$2 FOR SHARE", ctx.scope)).rows[0];
     if (!policy?.enabled) throw forbidden("本表未开放送审");
     if (data.revision !== policy.revision) throw conflict();
@@ -109,10 +122,11 @@ async function close(ctx, data) {
   const withdrawing = data.action === "withdrawn";
   if (withdrawing ? !item.mine : (!ctx.auth.isAdmin || item.mine)) throw forbidden();
   if (item.state !== "pending") throw conflict();
-  if (data.action === "approved" && (item.changed || item.source.version !== data.version)) {
-    throw new HttpError(409, "REVIEW_CHANGED", "送审后原记录已更新，请退回并重新送审");
-  }
   return transact(async (db) => {
+    if (data.action === "approved" && (item.changed || item.row_version !== data.version ||
+        await lockedVersion(db, ctx, item.row_id) !== data.version)) {
+      throw new HttpError(409, "REVIEW_CHANGED", "送审后原记录已更新，请退回并重新送审");
+    }
     const result = await db.query(`UPDATE admin_workspace.review_request SET state=$4,closer=$5,conclusion=$6,closed_at=now()
       WHERE company_id=$1 AND class_name=$2 AND id=$3 AND state='pending' RETURNING id,state`,
     [...ctx.scope, data.id, data.action, ctx.auth.userId, data.text]);

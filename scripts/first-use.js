@@ -202,11 +202,18 @@ module.exports = async function firstUse(browser) {
       await click(button("分配岗位"));
       await page.waitForURL(origin + "/system/position");
     } else await navigate("/system/position");
-    for (const [role, target] of [["库存只读", "物料台账"], ["未分配台账", "首页"]]) {
+    const handoff = process.env.ADMIN_TEST_HANDOFF === "1";
+    const roles = [["库存只读", "物料台账", "ledger-reader"], ["未分配台账", "首页", "ledger-other"]];
+    if (handoff) roles.push(["库存编辑", "物料台账", "ledger-editor"]);
+    for (const [role, target] of roles) {
       await click(button("新增岗位"));
       await fill(dialog().getByPlaceholder("例如：区域运营专员"), role);
       const option = dialog().locator(".position-page__tree-title--page").filter({ has: page.getByText(target, { exact: true }) }).first();
       await click(option.locator(".el-checkbox"));
+      if (role === "库存编辑") {
+        const tree = option.locator('xpath=ancestor::*[@role="treeitem"][1]');
+        await click(tree.locator(".position-page__tree-title--permission").filter({ hasText: /^编辑$/ }).locator(".el-checkbox"));
+      }
       await submit("保存");
       measure("分配" + role);
     }
@@ -214,7 +221,7 @@ module.exports = async function firstUse(browser) {
       await click(button("开通成员"));
       await page.waitForURL(origin + "/system/member");
     } else await navigate("/system/member");
-    for (const [role, name] of [["库存只读", "ledger-reader"], ["未分配台账", "ledger-other"]]) {
+    for (const [role, , name] of roles) {
       await click(button("新增成员"));
       await fill(field("登录账号").locator("input"), name);
       await fill(field("初始密码").locator("input"), password);
@@ -263,6 +270,22 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    if (handoff) {
+      const admin = page;
+      await require("./handoff-browser")({ admin, width, click, fill, button, dialog, press, field, submit,
+        /** @param {string} user 测试成员。 @returns {Promise<object>} 通过正常 UI 登录、导航到授权页面。 */
+        async visit(user) {
+          await login(user, password);
+          if (user !== "ledger-other") await navigate(target);
+          return page;
+        },
+        /** @param {object} active 已登录页面。 @returns {void} 切换操作者，不共享令牌。 */
+        use(active) { page = active; },
+      });
+      assert.deepEqual(errors, []);
+      console.log("PASS", width, Math.round(performance.now() - total));
+      return;
+    }
     const cards = process.env.ADMIN_TEST_CARDS === "1";
     if (cards) await require("./card-browser").preview({ page, width, button, dialog, click });
     if (process.env.ADMIN_TEST_SEARCH === "1") {
