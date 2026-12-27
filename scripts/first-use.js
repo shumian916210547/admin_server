@@ -1214,6 +1214,10 @@ module.exports = async function firstUse(browser) {
       await fill(panel.getByLabel("实测清单"), "垫片\t1\n垫片\t2");
       await panel.getByText(/重复标识/).waitFor();
       await panel.getByText("仅台账", { exact: true }).waitFor();
+      if (process.env.ADMIN_TEST_COUNTS === "1") {
+        await require("./counts-browser")({ page, panel, button, click, fill, width });
+        assert.equal(transmitted,false);
+      }
       await click(button("清空实测清单", panel));
       assert.equal(await panel.getByLabel("实测清单").inputValue(), "");
       page.off("request", observe);
