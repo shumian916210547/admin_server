@@ -13,7 +13,7 @@ function readableColumns(fields) { return columnsOf(fields).slice(0, 24); }
 /** @param {object} body 客户端操作体。 @returns {object} 校验过的有限参数；状态、时限、版号或标识非法返回 400。 */
 function inputs(body) {
   const { action, revision, text, id, rowId, version, topic, hours, enabled, state } = body;
-  if (!["info", "configure", "source", "submit", "detail", "mine", "queue", "audit", "inbox", "mark", ...decisions].includes(action)) {
+  if (!["info", "configure", "source", "submit", "detail", "mine", "queue", "audit", "inbox", "mark", "markMany", ...decisions].includes(action)) {
     throw badRequest("未知复核操作");
   }
   if (["configure", "submit", "mark"].includes(action) && (!Number.isSafeInteger(revision) || revision < 0)) throw badRequest("请刷新版本");
