@@ -70,30 +70,46 @@ module.exports = async function ticket({ page, width, click, fill, button, dialo
   measure("确认建表与路由");
   await click(button("引导开通", schema));
   await page.waitForURL(origin + "/system/module");
-  await click(button("新建"));
+  const quick = process.env.ADMIN_TEST_QUICK === "1";
+  await click(button(quick ? "携此页新建模块草稿" : "新建"));
   await fill(field("名称").locator("input"), "客户服务");
   await fill(field("路径").locator("input"), "service");
-  await pick("子路由", "服务工单");
+  if (quick) await field("子路由").getByText("服务工单", { exact: true }).first().waitFor();
+  else await pick("子路由", "服务工单");
   await submit();
-  await page.reload();
+  if (!quick) await page.reload();
   await page.locator(".setup__head").getByText(target, { exact: true }).waitFor();
   measure("工单菜单挂载与刷新");
   await click(button("分配岗位"));
   await page.waitForURL(origin + "/system/position");
-  await click(button("新增岗位"));
+  await click(button(quick ? "起草本页查看和新增岗位" : "新增岗位"));
   await fill(box.getByPlaceholder("例如：区域运营专员"), "受理专员");
   const option = box.locator(".position-page__tree-title--page").filter({ has: page.getByText("服务工单", { exact: true }) }).first();
-  await click(option.locator(".el-checkbox"));
-  await click(option.locator('xpath=ancestor::*[@role="treeitem"][1]').locator(".position-page__tree-title--permission").filter({ hasText: /^新建$/ }).locator(".el-checkbox"));
+  const insert = option.locator('xpath=ancestor::*[@role="treeitem"][1]').locator(".position-page__tree-title--permission").filter({ hasText: /^新建$/ });
+  if (quick) {
+    assert(await option.getByRole("checkbox").isChecked());
+    assert(await insert.getByRole("checkbox").isChecked());
+    assert.equal(await box.getByRole("checkbox",{checked:true}).count(),3);
+    await box.getByText("1 个页面已选").waitFor();
+  } else {
+    await click(option.locator(".el-checkbox"));
+    await click(insert.locator(".el-checkbox"));
+  }
   await submit("保存");
   measure("工单查询及新建岗位");
   await click(button("开通成员"));
   await page.waitForURL(origin + "/system/member");
-  await click(button("新增成员"));
+  const seat = button("以受理专员新增成员 · 查看和新增");
+  await click(quick ? seat : button("新增成员"));
   await fill(field("登录账号").locator("input"), "ticket-entry");
   await fill(field("初始密码").locator("input"), password);
   await fill(field("姓名").locator("input"), "专员甲");
-  await pick("岗位", "受理专员");
+  if (quick) {
+    await field("岗位").getByText("受理专员", { exact: true }).first().waitFor();
+    assert.equal(await field("关联组织").getByText("物料中心").count(), 0);
+    assert.equal(await field("组织数据权限").getByText("物料中心").count(), 0);
+    await box.getByText(/本页单页岗位 · 查看和新增/).waitFor();
+  } else await pick("岗位", "受理专员");
   await click(field("关联组织").locator(".el-select"));
   await click(page.locator(".el-select-dropdown:visible .el-tree-node__content").filter({ hasText: "物料中心" }).locator(".el-checkbox"));
   await press("Escape");
@@ -104,6 +120,11 @@ module.exports = async function ticket({ page, width, click, fill, button, dialo
   await submit("保存");
   measure("工单首位成员");
   const member = page.locator(".member-page .el-table__row").filter({ hasText: "ticket-entry" }).first();
+  if (quick) {
+    const middle = page.locator(".member-page__middle");
+    assert(await middle.evaluate(node => node.clientHeight >= 140));
+    console.log("MEASURE 开通后成员列表可见高度",width,await middle.evaluate(node => node.clientHeight));
+  }
   await click(button("访问诊断", member));
   await box.getByText("基本访问条件具备", { exact: true }).waitFor();
   await box.getByText("新增 · 允许", { exact: true }).waitFor();
@@ -111,6 +132,52 @@ module.exports = async function ticket({ page, width, click, fill, button, dialo
   await press("Escape");
   await box.waitFor({ state: "hidden" });
   measure("工单访问诊断");
+  if (quick) {
+    const seats = page.getByRole("region",{ name:"本页单页岗位" });
+    await seat.waitFor();
+    assert(await seats.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.ADMIN_TEST_SCREENSHOTS) await seats.screenshot({ path:path.join(process.env.ADMIN_TEST_SCREENSHOTS, "seats-" + width + ".png") });
+    // 复核时中断网络，不允许创建成员，也不能关闭或丢失输入。待用户主动取消。
+    await click(seat);
+    await fill(field("登录账号").locator("input"), "ticket-cancelled");
+    await fill(field("初始密码").locator("input"), password);
+    await fill(field("姓名").locator("input"), "取消样本");
+    await click(field("关联组织").locator(".el-select"));
+    await click(page.locator(".el-select-dropdown:visible .el-tree-node__content").filter({ hasText:"物料中心" }).locator(".el-checkbox"));
+    await press("Escape");
+    await act("将已选末级组织填入范围");
+    let saved = 0;
+    /** @param {object} req 当前页面的请求。 @returns {void} 仅统计成员写入，绝不保留密码。 */
+    const observe = req => { if (req.method() === "POST" && req.url().includes("/members")) saved++; };
+    page.on("request", observe);
+    let attempts = 0, unlock;
+    const hold = new Promise(resolve => { unlock = resolve; });
+    /** @param {object} route 开通检查请求。 @returns {Promise<void>} 暂停并断开本次复核，不模拟授权结果。 */
+    const outage = async route => { attempts++; await hold; await route.abort("failed"); };
+    await page.route("**/api/account/setup", outage);
+    const pending = page.waitForRequest("**/api/account/setup");
+    await button("保存", box).dblclick();
+    await pending;
+    try {
+      assert(await button("取消", box).isDisabled());
+      assert(await field("姓名").locator("input").isDisabled());
+      await press("Escape");
+      assert(await box.isVisible());
+    } finally { unlock(); }
+    await page.getByText(/无法确认原岗位权限/).first().waitFor();
+    assert.equal(await field("姓名").locator("input").inputValue(),"取消样本");
+    await page.unroute("**/api/account/setup", outage);
+    assert.equal(saved,0);
+    assert.equal(attempts,1);
+    console.log("PASS 成员双击只发一次复核，待定时锁定表单与取消",width);
+    await act("取消");
+    page.off("request",observe);
+    await box.waitFor({state:"hidden"});
+    await click(button("重查配置"));
+    await seat.waitFor();
+    measure("确认失败单独测试");
+    console.log("PASS 工单草稿明确选择两项权限，无自动组织授权，复核失败零写入且保留输入，可取消重新核对", width);
+  }
   // 验证用负例另段统计，不计入首人开通。
   await click(button("分配岗位"));
   await page.waitForURL(origin + "/system/position");
@@ -131,6 +198,10 @@ module.exports = async function ticket({ page, width, click, fill, button, dialo
     await press("Escape");
   }
   await submit("保存");
+  if (quick) {
+    await seat.waitFor();
+    assert.equal(await page.getByRole("region",{ name:"本页单页岗位" }).getByText(/未分配工单/).count(),0);
+  }
   measure("仅负例准备");
   const panel = page.locator(".arrival");
   await click(panel.locator("summary"));

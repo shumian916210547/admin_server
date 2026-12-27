@@ -946,6 +946,24 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(admin, "start", start)).status, 409);
     assert.equal((await send(other, "read")).data.page, undefined);
     assert.deepEqual((await send(admin, "read")).data, saved.data);
+    if (process.env.ADMIN_TEST_QUICK === "1") {
+      const request = { seats:true, revision:1 };
+      assert.equal((await send(reader,"read",request)).status,403);
+      assert.equal((await send(admin,"read",request,false)).status,403);
+      assert.equal((await send(other,"read",request)).data.page,undefined);
+      const menu = (await send(admin,"read",request)).data.page;
+      assert.equal(menu.canDraftMenu,false);
+      assert.deepEqual(menu.choices.items,[{id:role.data.objectId,name:"业务检索岗",insert:false}]);
+      assert(!JSON.stringify(menu.choices).includes(account.id));
+      assert.equal((await send(admin,"read")).data.page.choices,undefined);
+      const more = await api(admin, "/api/positions", {
+        method:"POST",body:{name:"不应推荐的编辑岗",pagePermissions:[{routeId:route.id,permissions:["permission:query","permission:edit"]}]},
+      });
+      assert.equal(more.status,201);
+      assert.deepEqual((await send(admin,"read",request)).data.page.choices,menu.choices);
+      assert.equal((await api(admin, "/api/positions/" + more.data.objectId, { method:"DELETE" })).status,204);
+      console.log("PASS 单页候选仅管理员可读，不含人员，不含编辑岗位，按需返回与跨企业隔离");
+    }
     const member = { revision: 1, memberId: account.id };
     const foreign = (await api(other, "/api/auth/session")).data.user.objectId;
     assert.equal((await send(admin, "diagnose", { ...member, memberId: foreign })).status, 404);
