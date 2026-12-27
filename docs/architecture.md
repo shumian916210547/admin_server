@@ -123,3 +123,7 @@ flowchart LR
 `POST /api/intake` 经会话、CSRF 和按企业及用户的限流器。`businessFields` 取授权企业配置与真实 Schema 交集，检查列只支持可见、可编辑的标量。已有行检查复用分析服务。导入预检与执行均校验新增权限、组织范围和当前规则，复用既有字段清理及指针处理。规则由管理员按版本更新，映射通过本人偏好存储。工作区升级 `002_intake.sql` 不修改 Parse 表。摘要和凭据绑定本人、企业、类别、规范化行、规则版本、组织和列。预检不写业务行；过期预检在下次同范围生成时清理。
 
 确认时原子领取凭据，使用 `Parse.Object.saveAll` 的事务选项写入。回执和 Parse 写入没有跨服务事务，未知结果不开放自动重放。长期回执只记录批次、状态、企业与用户标识、表名、行数、时间和摘要，未持久化原始行副本。数据库管理员需按组织保留策略管理。复验可分别运行 `ADMIN_TEST_INTAKE=1 npm run test:integration` 和追加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_WIDTH=390` 的浏览器场景。
+
+### 业务页开通与诊断
+
+`POST /api/account/setup` 经过 authenticate、csrfGuard、账户限流和企业管理员检查。read/start/finish 使用本人 page-setup 版本及业务类名，变更要求当前 revision。diagnose 只接受当前版本及本企业成员 ID，复核实时身份、岗位关联、组织范围和四项 authorizeAction。无成员登录、密码或业务数据返回，无越权代办。`ADMIN_TEST_SETUP=1 ADMIN_TEST_VIEWS=1` 测边界，另在 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_SETUP=1` 下从原始初始化进入浏览器。
