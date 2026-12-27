@@ -686,7 +686,8 @@ async function queryRecords(auth, input, options = {}) {
   if (Array.isArray(input.select) && input.select.length) query.select(input.select.slice(0, 50));
   await applyOrder(query, className, input);
 
-  if (options.countOnly === true) return { count: await query.count(master), data: [] };
+  const order = input.sort ? { sort: { field: input.sort.field, direction: input.sort.direction } } : {};
+  if (options.countOnly === true) return { count: await query.count(master), data: [], ...order };
   const limit = Math.min(Math.max(Number(input.limit) || 100, 1), options.report === true ? 2000 : 500);
   const skip = Math.min(Math.max(Number(input.skip) || 0, 0), 100_000);
   query.limit(limit);
@@ -696,7 +697,7 @@ async function queryRecords(auth, input, options = {}) {
   return {
     data: records.map((record) => serialize(record, className)),
     ...(count === undefined ? {} : { count }),
-    ...(input.sort ? { sort: { field: input.sort.field, direction: input.sort.direction } } : {}),
+    ...order,
   };
 }
 

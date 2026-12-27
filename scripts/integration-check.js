@@ -359,6 +359,7 @@ async function verifyDynamicQuery(admin, other, page) {
   assert.equal(found.data.count, 2);
   assert.deepEqual(found.data.data.map((item) => item.amount), [-1.25, 0]);
   assert.deepEqual(found.data.sort, query.sort);
+  if (process.env.ADMIN_TEST_NARROW === "1") await require("./query-shape-check")({ api, admin, other, query, found });
   if (process.env.ADMIN_TEST_OUTPUT === "1") {
     const ids = found.data.data.map((item) => item.objectId);
     const filter = { field: "objectId", operator: "containedIn", value: ids };
@@ -1542,6 +1543,12 @@ async function verifyViews(admin, other, page, company, route) {
   }
   account.unset("role");
   await account.save(null, master);
+  if (process.env.ADMIN_TEST_NARROW === "1") {
+    for (const resultMode of ["rows","count","probe"]) {
+      assert.equal((await api(reader,"/api/data/query",{ method:"POST",body:{ className:"PublishRegression",resultMode } })).status,403);
+    }
+    console.log("PASS 撤岗后既有会话行、总数与探测均拒绝");
+  }
   if (process.env.ADMIN_TEST_PRESETS === "1") {
     assert.equal((await api(reader, "/api/export-presets", { method: "POST",
       body: { action: "list", className: "PublishRegression" } })).status, 403);
