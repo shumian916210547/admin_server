@@ -188,6 +188,7 @@ async function verifyPersonalSessions(page, foreign, tenant) {
   }
   assert.equal((await api(member, endpoint)).data.sessions.length, 3);
   const result = await revoke([a.objectId, b.objectId]);
+  assert.equal(result.status, 200, "会话撤销应成功 " + result.code);
   assert.equal(result.data.revokedCount, 2);
   assert.equal((await revoke([a.objectId])).status, 404);
   for (const device of [second, third]) assert.equal((await api(device, "/api/auth/session")).status, 401);
@@ -210,6 +211,15 @@ async function verifyPersonalSessions(page, foreign, tenant) {
   await single.click();
   await page.getByRole("button", { name: "取消", exact: true }).click();
   assert.equal((await api(otherTenant, endpoint)).status, 200);
+  if (await panel.getByLabel("其他登录范围").count()) {
+    // 上一次真实请求已推进其他设备的最近活动，重新确认前必须拒绝旧选择。
+    const changed = page.waitForResponse((res) => res.url().endsWith("/sessions/revoke"));
+    await single.click();
+    await page.getByRole("button", { name: "确认退出", exact: true }).click();
+    assert.equal((await changed).status(), 409);
+    await panel.getByText("当前登录", { exact: true }).waitFor();
+    console.log("PASS 真实其他会话在确认前重新活动，旧单项退出返回 409，刷新后可再次确认");
+  }
   await single.click();
   await page.getByRole("button", { name: "确认退出", exact: true }).click();
   await panel.getByText("没有其他有效登录").waitFor();
@@ -223,6 +233,7 @@ async function verifyPersonalSessions(page, foreign, tenant) {
   assert.equal((await api(extra, endpoint)).status, 401);
   assert.equal((await api(another, endpoint)).status, 401);
   assert.equal((await page.request.get(`${process.env.PUBLIC_ORIGIN}/api/auth/session`)).status(), 200);
+  if (process.env.ADMIN_TEST_DEVICE_AUDIT === "1") await require("./session-browser")({ page, panel, foreign, api });
   console.log("PASS 390px 个人中心真实取消、单条退出、刷新和批量退出，当前会话保持有效");
 }
 

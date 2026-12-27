@@ -498,17 +498,17 @@ router.post("/account/views/:className", csrfGuard, asyncHandler(async (req, res
  * @returns {Promise<void>} 发送 JSON。
  */
 router.get("/account/sessions", asyncHandler(async (req, res) => {
-  res.json({ data: await listPersonalSessions(req.auth), requestId: req.requestId });
+  res.set("Cache-Control", "no-store").json({ data: await listPersonalSessions(req.auth, req.query), requestId: req.requestId });
 }));
 
 /**
  * 主动退出本人选中的其他设备，保留当前会话。
- * @param {import("express").Request} req 已认证且通过 CSRF 的请求，body.objectIds 为已确认的会话记录 ID 数组。
+ * @param {import("express").Request} req 已认证且通过 CSRF 的请求，body.objectIds 为已确认的会话记录 ID 数组，activity 为同序活动时间快照（可选）。
  * @param {import("express").Response} res 返回撤销数量，输入非法、越权或写入失败交给统一错误处理。
  * @returns {Promise<void>} 写入撤销时间后发送 JSON。
  */
 router.post("/account/sessions/revoke", csrfGuard, asyncHandler(async (req, res) => {
-  res.json({ data: await revokePersonalSessions(req.auth, req.body?.objectIds), requestId: req.requestId });
+  res.set("Cache-Control", "no-store").json({ data: await revokePersonalSessions(req.auth, req.body?.objectIds, req.body?.activity), requestId: req.requestId });
 }));
 
 

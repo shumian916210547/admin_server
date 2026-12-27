@@ -1,7 +1,7 @@
 "use strict";
 
 const Parse = require("parse/node");
-const { badRequest, forbidden, notFound, unauthorized } = require("../lib/http-error");
+const { HttpError, badRequest, forbidden, notFound, unauthorized } = require("../lib/http-error");
 const { config } = require("../config/env");
 const { initializeParse } = require("./parse-runtime");
 const { ensureOrganizationInfrastructure } = require("./organization.service");
@@ -318,41 +318,68 @@ const DEVICE_PAGE_SIZE = 50;
 /**
  * 限定当前用户在当前租户的有效会话，尚未执行查询。
  * @param {{userId:string,companyId:string,sessionId:string}} auth 必填，已验证的认证上下文。
+ * @param {boolean} [revoked] 内部查询已撤销记录，默认仅查询有效会话。
  * @returns {Parse.Query} 使用服务端范围构造的查询，不接收客户端身份，无写入。
  */
-function personalSessionQuery(auth) {
+function personalSessionQuery(auth, revoked = false) {
   const query = new Parse.Query(ADMIN_SESSION_CLASS);
   query.equalTo("company", pointer("Company", auth.companyId));
   query.equalTo("user", pointer("_User", auth.userId));
-  query.doesNotExist("revokedAt");
-  query.greaterThan("expiresAt", new Date());
+  if (revoked) query.exists("revokedAt");
+  else {
+    query.doesNotExist("revokedAt");
+    query.greaterThan("expiresAt", new Date());
+  }
   return query;
 }
 
-/**
- * 读取本设备和最近使用的其他设备，禁止返回原始 UA、JWT、CSRF、内部 sessionId 和租户指针。
- * @param {{userId:string,companyId:string,sessionId:string}} auth 必填，authenticate 提供的上下文。
- * @returns {Promise<{sessions:object[],hasMore:boolean}>} 当前会话置顶，其余按最近活动倒序。当前会话失效时返回 401。
+/** @param {Parse.Object} record 已校验归属的服务端记录。
+ * @returns {string} 已撤销的说明只取预定义种类，拒绝转发自由文本。
  */
-async function listPersonalSessions(auth) {
+function reasonOf(record) {
+  const reason = record.get("revokedReason");
+  return ["用户主动退出", "管理员强制下线", "本人退出其他设备"].includes(reason) ? reason : "其他退出";
+}
+
+/**
+ * @param {{userId:string,companyId:string,sessionId:string}} auth 真实认证上下文。
+ * @param {{scope?:string,page?:string}} [options] 仅允许活动、最近七天未活动、一天内到期或已撤销。页码 1–200。
+ * @returns {Promise<object>} 当前登录置顶。仅返回脱敏设备信息和时间，不读取原 UA、内部 sessionId 或用户资料。
+ * 无需总数查询。页面变化时可能跨页重复，最终按指定 ID 和活动时间复验。请求无效 400，当前会话失效 401。
+ */
+async function listPersonalSessions(auth, options = {}) {
+  const { scope = "active", page = "1" } = options;
+  if (!["active", "idle", "expiring", "revoked"].includes(scope) || typeof page !== "string" ||
+      !/^[1-9][0-9]{0,2}$/.test(page) || Number(page) > 200) throw badRequest("请选择有效设备范围和页码");
   const currentQuery = personalSessionQuery(auth);
   currentQuery.equalTo("sessionId", auth.sessionId);
-  const others = personalSessionQuery(auth);
+  const ended = scope === "revoked";
+  const others = personalSessionQuery(auth, ended);
   others.notEqualTo("sessionId", auth.sessionId);
-  others.descending("lastSeenAt");
+  const now = Date.now();
+  if (scope === "idle") others.lessThanOrEqualTo("lastSeenAt", new Date(now - 7 * 86400000));
+  if (scope === "expiring") others.lessThanOrEqualTo("expiresAt", new Date(now + 86400000));
+  if (scope === "expiring") others.ascending("expiresAt");
+  else others.descending(ended ? "revokedAt" : "lastSeenAt");
   others.addDescending("objectId");
+  const fields = ["createdAt", "lastSeenAt", "expiresAt", "deviceInfo"];
+  currentQuery.select(...fields);
+  others.select(...fields, ...(ended ? ["revokedAt", "revokedReason"] : []));
+  others.skip((Number(page) - 1) * DEVICE_PAGE_SIZE);
   others.limit(DEVICE_PAGE_SIZE + 1);
   const [current, records] = await Promise.all([currentQuery.first(master), others.find(master)]);
   if (!current) throw unauthorized();
   return {
+    scope, page: Number(page), checkedAt: new Date(now).toISOString(),
     hasMore: records.length > DEVICE_PAGE_SIZE,
     sessions: [current, ...records.slice(0, DEVICE_PAGE_SIZE)].map((record) => ({
       objectId: record.id,
-      current: record.get("sessionId") === auth.sessionId,
+      current: record.id === current.id,
       deviceInfo: record.get("deviceInfo") || "未知设备",
       onlineAt: record.createdAt.toISOString(),
       lastSeenAt: record.get("lastSeenAt")?.toISOString() || null,
       expiresAt: record.get("expiresAt").toISOString(),
+      ...(ended && record.id !== current.id ? { revokedAt: record.get("revokedAt").toISOString(), reason: reasonOf(record) } : {}),
     })),
   };
 }
@@ -361,27 +388,34 @@ async function listPersonalSessions(auth) {
  * 只撤销用户已明确确认的其他设备会话。撤销标记保留，避免旧 Cookie 被重新登记。
  * @param {{userId:string,companyId:string,sessionId:string}} auth 必填，已认证且通过 CSRF 的本人上下文。
  * @param {unknown} objectIds 必填，1 至 50 个互异的 AdminSession 记录 ID，禁止传入当前会话。
+ * @param {unknown} [activity] 对应每个 ID 的最后活动时间数组，省略兼容旧客户端。变动时整批 409。
  * @returns {Promise<{revokedCount:number}>} 全部写入后返回数量。非法输入 400，目标越界或状态改变统一 404。
  * 存储失败时不报告成功，客户端应重查实际状态。未选中的会话不受影响。
  */
-async function revokePersonalSessions(auth, objectIds) {
+async function revokePersonalSessions(auth, objectIds, activity) {
   if (!Array.isArray(objectIds) || !objectIds.length || objectIds.length > DEVICE_PAGE_SIZE ||
       objectIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) ||
       new Set(objectIds).size !== objectIds.length) {
     throw badRequest("请选择有效且不重复的登录设备");
   }
+  if (activity !== undefined && (!Array.isArray(activity) || activity.length !== objectIds.length ||
+      activity.some((value) => value !== null && (typeof value !== "string" || !Number.isFinite(Date.parse(value)) ||
+        new Date(value).toISOString() !== value)))) throw badRequest("请重新核对登录时间");
   const query = personalSessionQuery(auth);
   query.notEqualTo("sessionId", auth.sessionId);
   query.containedIn("objectId", objectIds);
   query.limit(objectIds.length);
   const records = await query.find(master);
   if (records.length !== objectIds.length) throw notFound("设备会话不可用，请刷新列表");
+  if (activity && records.some((record) => activity[objectIds.indexOf(record.id)] !== (record.get("lastSeenAt")?.toISOString() || null))) {
+    throw new HttpError(409, "ACTIVITY_CHANGED", "登录活动已变化，请刷新后重新确认");
+  }
   const now = new Date();
   for (const record of records) {
     record.set("revokedAt", now);
     record.set("revokedReason", "本人退出其他设备");
   }
-  await Parse.Object.saveAll(records, master);
+  await Parse.Object.saveAll(records, { ...master, transaction: true });
   return { revokedCount: records.length };
 }
 
