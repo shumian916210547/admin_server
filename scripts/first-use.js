@@ -312,6 +312,12 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    if (process.env.ADMIN_TEST_ACK === "1") {
+      await require("./ack-browser")({ page, width, click, fill, button, dialog, field, pick, press });
+      assert.deepEqual(errors, []);
+      console.log("PASS", width, Math.round(performance.now() - total));
+      return;
+    }
     if (process.env.ADMIN_TEST_FORM_RULES === "1") {
       await require("./form-quality-check").form({ page, width, click, fill, button, dialog, field, press });
       measure("表单自查与纠正");
