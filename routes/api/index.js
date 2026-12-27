@@ -40,6 +40,7 @@ const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
+const { analyze } = require("../../services/analysis.service");
 const { getReadiness } = require("../../services/readiness.service");
 const {
   serialize,
@@ -335,6 +336,15 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * 从已授权查询生成核对快照，忽略任何页面的本地缓存。
+ * @param {import("express").Request} req 认证和 CSRF 检查已通过，输入仅限标量字段与查询条件。
+ * @param {import("express").Response} res 禁止缓存。 @returns {Promise<void>} 只读 JSON，失败交由统一错误处理。
+ */
+router.post("/data/analysis/snapshot", csrfGuard, asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await analyze(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * 企业管理员按需检查配置，不返回账户详情或其他企业数据，不执行修复。

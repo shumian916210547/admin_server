@@ -348,6 +348,25 @@ async function verifyDynamicQuery(admin, other, page) {
   assert.equal(found.data.count, 2);
   assert.deepEqual(found.data.data.map((item) => item.amount), [-1.25, 0]);
   assert.deepEqual(found.data.sort, query.sort);
+  if (process.env.ADMIN_TEST_ANALYSIS === "1") {
+    const endpoint = "/api/data/analysis/snapshot";
+    const body = { ...query, columns: ["amount"] };
+    const snapshot = await api(admin, endpoint, { method: "POST", body });
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(snapshot.data.rows, [[-1.25], [0]]);
+    assert.equal(snapshot.response.headers.get("cache-control"), "no-store");
+    assert.equal((await api({}, endpoint, { method: "POST", body })).status, 401);
+    assert.equal((await api(admin, endpoint, { method: "POST", csrf: false, body })).status, 403);
+    assert.equal((await api(other, endpoint, { method: "POST", body })).status, 404);
+    assert.equal((await api(admin, endpoint, { method: "POST", body: { ...body, className: "_User" } })).status, 403);
+    for (const bad of [{ columns: ["amount", "amount"] }, { columns: ["company"] }, { includeAll: true }, { skip: 1 },
+      { filters: [{ field: "company", operator: "equalTo", value: "foreign" }] },
+      { filters: [{ field: "name", operator: "equalTo", value: { invalid: true } }] }]) {
+      assert.equal((await api(admin, endpoint, { method: "POST", body: { ...body, ...bad } })).status, 400);
+    }
+    console.log("PASS 核对授权与投影、查询排序、CSRF、企业和保留字段边界");
+  }
+
   assert.equal((await api(other, "/api/data/query", { method: "POST", body: query })).data.count, 0);
   for (const invalid of [
     { sort: { field: "company", direction: "asc" } }, { sort: { field: "amount", direction: "bad" } },
@@ -402,6 +421,30 @@ async function verifyDynamicQuery(admin, other, page) {
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
   if ((process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
+  if (process.env.ADMIN_TEST_ANALYSIS === "1") {
+    // 仅在隔离集群填充，先核对恰好 500 条，再验证 501 条不会返回截断结果。
+    const data = { className, columns: ["amount"], filters: [{ field: "name", operator: "equalTo", value: "核对容量" }] };
+    const endpoint = "/api/data/analysis/snapshot";
+    const batch = Array.from({ length: 500 }, (_, amount) => new Parse.Object(className).set({ company, name: "核对容量", amount }));
+    await Parse.Object.saveAll(batch, { ...master, batchSize: 50 });
+    const complete = await api(admin, endpoint, { method: "POST", body: data });
+    assert.equal(complete.status, 200);
+    assert.equal(complete.data.rows.length, 500);
+    await new Parse.Object(className).save({ company, name: "核对容量", amount: 500 }, master);
+    const blocked = await api(admin, endpoint, { method: "POST", body: data });
+    assert.equal(blocked.status, 422);
+    assert.equal(blocked.code, "ANALYSIS_LIMIT");
+    assert.equal(blocked.data, undefined);
+    const bigText = "a".repeat(18000);
+    const large = Array.from({ length: 60 }, () => new Parse.Object(className).set({ company, name: bigText, amount: 501 }));
+    await Parse.Object.saveAll(large, { ...master, batchSize: 10 });
+    const excessive = await api(admin, endpoint, { method: "POST", body: {
+      className, columns: ["name"], filters: [{ field: "amount", operator: "equalTo", value: 501 }],
+    } });
+    assert.equal(excessive.status, 422);
+    assert.equal(excessive.code, "ANALYSIS_BYTES");
+    console.log("PASS 真实 500 条完整核对与 501 条、超过 1 MiB 拒绝截断");
+  }
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
 }
 
@@ -985,7 +1028,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
-    if (process.env.ADMIN_TEST_QUERY === "1" || (process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);
