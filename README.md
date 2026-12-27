@@ -282,3 +282,5 @@ npm run test:collab-browser
 在首页「权限中心」自查授权、申请或交回写权限、人工核验与定期复查。先执行工作区 006 迁移，见 [使用说明](docs/SYSTEM_USAGE.md)。
 
 业务表新增个人记录夹与逐行讨论。先完成 007 工作区迁移，讨论默认停用。见 [按记录追踪与讨论](docs/SYSTEM_USAGE.md#按记录追踪与讨论) 与 [变更及回退](CHANGELOG.md)。
+
+导入支持同一轮反馈已有值冲突和输入错误。管理员可先按当前查询试算质量规则。见[操作说明](docs/SYSTEM_USAGE.md)和[容量与权限](docs/architecture.md#规则试算与导入诊断)。本次沿用现有工作区，无额外迁移。

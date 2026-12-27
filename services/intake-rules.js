@@ -104,20 +104,44 @@ function validateBatch({ keys, cells }, columns, rules) {
   }
   const fields = keys.map((key) => columns.find((field) => field.key === key));
   const issues = [];
+  const invalid = new Set();
   const rows = cells.map((line, index) => {
     if (!Array.isArray(line) || line.length !== keys.length) throw badRequest("列数不一致");
     const row = {};
     fields.forEach(({ key, type }, i) => {
       const value = convert(line[i], type);
-      if (value === undefined) issues.push({ line: index + 1, key, reason: "类型或长度错误" });
+      if (value === undefined) {
+        invalid.add(index + 1 + "/" + key);
+        issues.push({ line: index + 1, key, reason: "类型或长度错误" });
+      }
       if (value != null) row[key] = value;
     });
-    if (!Object.keys(row).length) issues.push({ line: index + 1, key: "", reason: "空行不可导入" });
+    if (!Object.keys(row).length && line.every((cell) => typeof cell === "string" && !cell.trim())) issues.push({ line: index + 1, key: "", reason: "空行不可导入" });
     return row;
   });
   const mandatory = columns.filter((col) => col.required && !rules.some((rule) => rule.key === col.key && rule.kind === "required"));
-  issues.push(...inspect(rows, [...rules, ...mandatory.map(({ key }) => ({ key, kind: "required" }))]));
+  issues.push(...inspect(rows, [...rules, ...mandatory.map(({ key }) => ({ key, kind: "required" }))])
+    .filter((issue) => !invalid.has(issue.line + "/" + issue.key)));
   return { rows, issues };
 }
 
-module.exports = { columnsOf, convert, checkRules, inspect, validateBatch };
+/**
+ * @param {object[]} rows 同一查询快照中的已授权行。 @param {object[]} before 当前规则。 @param {object[]} after 草稿。
+ * @returns {object} 按行号、列与规则类型计算问题增减，不传回业务值。阈值改变但仍违规计为持续。
+ */
+function trialIssues(rows, before, after) {
+  const collect = (rules) => new Map(rules.flatMap((rule) => inspect(rows, [rule]).map((issue) =>
+    [[issue.line, issue.key, rule.kind].join("/"), { ...issue, kind: rule.kind }])));
+  const saved = collect(before);
+  const draft = collect(after);
+  const changes = [];
+  let retained = 0;
+  for (const [key, issue] of draft) {
+    if (saved.has(key)) retained++;
+    else changes.push({ ...issue, status: "added" });
+  }
+  for (const [key, issue] of saved) if (!draft.has(key)) changes.push({ ...issue, status: "resolved" });
+  return { changes, retained, added: draft.size - retained, resolved: saved.size - retained };
+}
+
+module.exports = { trialIssues, columnsOf, convert, checkRules, inspect, validateBatch };
