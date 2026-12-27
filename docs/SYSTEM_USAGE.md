@@ -770,3 +770,14 @@ Web 与 API 需配套升级。管理员先在隔离环境验证备份可恢复�
 - `plan` 传引用 `id, version` 和完整 `note, due`。限单行 240 个 UTF-16 单元及有效 YYYY-MM-DD 日历日，空串表示清除。`finish, resume` 以当前业务行版本结清和重开个人跟进。标记已核对与完成跟进各自独立。
 - `regroup` 和 `acknowledge` 传引用 `rows`（`id, version`）。前者另传 `group`，后者要求每项均有变化。`clean` 仅传仍失效引用的 `rows`（`id`），永久移除私人附注。
 - 扩展使用已有偏好表。先更新 API 后更新 Web。回退先退 Web，旧 API 读取原分组，后续移除引用也会丢弃附注。变更前备份工作区，回退保留数据。`ADMIN_TEST_RECORDS=1 npm run test:integration` 验证真实接口。配套前端另启 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 验证操作路径。
+
+### 指标检查
+
+`POST /api/boards` 的 `metrics` 返回 `metricTools: true` 后可使用新增操作。沿用登录、CSRF、租户岗位及行范围验证、每位成员每分钟 30 次限制和 `metrics:<业务表>` 个人配置。每个操作携带 `className`，下列操作均需当前 `revision`。
+
+- `preview` 接受已有指标的 `view, kind, key, low, high`，不要求名称。只在本次请求内计算，不保存定义、读数或原行。
+- `amend` 另传 `id, label`，通过与新建相同的完整校验后按原位置和标识替换。仍限每表六个不同名称。`first` 仅按 `id` 调整顺序。
+- `inspect` 与 `detail` 按 `id` 仅返回一项，前者读取本次指标，后者复核条件供原表查询。已删除目标、过期版本或字段变化需要刷新清单。
+- `count` 指标只取授权范围内满足条件的总数。其他统计保留 500 条、1 MiB 上限。单项超限不影响其他独立查询。原表核对快照限制不变。
+
+先升级 API 后更新 Web，无新增迁移或依赖。回退时先退 Web，保留已有偏好表。旧 API 不支持新操作，原有指标定义仍可读，行数也重新受旧上限约束。变更前备份工作区。单独执行 `ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_METRICS=1 npm run test:integration` 验证容量边界。另用 `ADMIN_TEST_BOARDS=1` 做原目录验收，避免同一用户在同一分钟内叠加两套高频用例。

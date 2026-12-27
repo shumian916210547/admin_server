@@ -40,20 +40,42 @@ function metric(input, fields, view) {
 }
 
 /**
+ * @param {number[]} values 至多 500 个非空有限数。 @param {boolean} mean 是否平均。
+ * @returns {number} 以输入数值的最短十进制表示累加，按最小量级对齐，最后转为 JS 数值。
+ * 额外保留 36 位小数供平均使用。避免逐项二进制舍入令 0.1 加 0.2 误报越界及中间和溢出。非财务定点运算。
+ */
+function aggregate(values, mean) {
+  let total = 0n;
+  for (const value of values) {
+    const [decimal, exponent = "0"] = value.toString().split("e");
+    const [integer, fraction = ""] = decimal.split(".");
+    const power = 324 + Number(exponent) - fraction.length;
+    total += BigInt(integer + fraction) * 10n ** BigInt(power);
+  }
+  return mean ? Number(String(total * 10n ** 36n / BigInt(values.length)) + "e-360") : Number(String(total) + "e-324");
+}
+
+/** @param {object} definition 已校验阈值。 @param {number} count 授权总行数。 @returns {object} 计数不依赖投影列内容。 */
+function evaluateCount({ low, high }, count) {
+  if (!Number.isSafeInteger(count) || count < 0) throw badRequest("行数超出可计算范围");
+  const state = low !== null && count < low ? "low" : high !== null && count > high ? "high" : "ok";
+  return { value: count, state, count, samples: count };
+}
+
+/**
  * @param {{kind:string,low:number|null,high:number|null}} definition 有效指标。 @param {unknown[][]} rows 授权快照的一列值。
  * @returns {object} 动态结果，不保存业务行；数量以实际行数计算，其余忽略空值。无样本时不显示假零。
  */
 function evaluate({ kind, low, high }, rows) {
   const numbers = rows.map((row) => row[0]).filter(Number.isFinite);
   let value = null;
-  if (kind === "count") value = rows.length;
+  if (kind === "count") return evaluateCount({ low, high }, rows.length);
   else if (numbers.length) {
-    const sum = numbers.reduce((a, b) => a + b, 0);
     value = kind === "maximum" ? Math.max(...numbers) : kind === "minimum" ? Math.min(...numbers) :
-      kind === "sum" ? sum : sum / numbers.length;
+      aggregate(numbers, kind === "average");
   }
   if (value !== null && !Number.isFinite(value)) throw badRequest("结果超出可计算范围");
   const state = value === null ? "empty" : low !== null && value < low ? "low" : high !== null && value > high ? "high" : "ok";
-  return { value, state, count: rows.length, samples: kind === "count" ? rows.length : numbers.length };
+  return { value, state, count: rows.length, samples: numbers.length };
 }
-module.exports = { label, filters, metric, evaluate };
+module.exports = { label, filters, metric, evaluate, evaluateCount };

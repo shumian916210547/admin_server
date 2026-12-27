@@ -294,3 +294,5 @@ npm run test:collab-browser
 隔离浏览器回归支持 `ADMIN_TEST_ENTRY=1`，结合首次开通场景验证登录路径、无权拒绝、资源恢复和前端初始负载。[运行方法](docs/SYSTEM_USAGE.md#登录入口回归)
 
 记录夹支持成组收取、跟进计划与按原版本重新核对，见[记录跟进](docs/SYSTEM_USAGE.md#记录跟进)。仍需先完成已有工作区迁移。
+
+个人指标支持草稿试算、原位修订、优先检查和授权全量计数。参见[指标检查](docs/SYSTEM_USAGE.md#指标检查)。

@@ -38,3 +38,13 @@ assert.equal(board.evaluate({ kind: "count", low: 0, high: 0 }, []).value, 0);
 assert.equal(board.evaluate({ kind: "sum", low: null, high: 0 }, [[1],[0]]).state, "high");
 assert.equal(board.evaluate({ kind: "minimum", low: 0, high: 1 }, [[1],[0]]).state, "ok");
 console.log("PASS 主动指标的零值、布尔、区间、缺失样本与阈值边界");
+
+const sum = { kind: "sum", low: 0.3, high: 0.3 };
+assert.deepEqual(board.evaluate(sum, [[0.1], [0.2]]), { value: 0.3, count: 2, samples: 2, state: "ok" });
+assert.equal(board.evaluate(sum, [[1e20], [1], [-1e20]]).value, 1);
+assert.equal(board.evaluate({ ...sum, kind: "average" }, [[0.1], [0.2]]).value, 0.15);
+assert.equal(board.evaluate({ ...sum, kind: "average" }, [[Number.MAX_VALUE], [Number.MAX_VALUE]]).value, Number.MAX_VALUE);
+assert.equal(board.evaluate(sum, [[5e-324]]).value, 5e-324);
+assert.throws(() => board.evaluate(sum, [[Number.MAX_VALUE], [Number.MAX_VALUE]]), { status: 400 });
+assert.throws(() => board.evaluateCount(sum, -1), { status: 400 });
+console.log("PASS 避免十进制求和阈值误报、正负抵消丢项和平均值中途溢出，保留最终溢出错误");
