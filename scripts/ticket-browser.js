@@ -148,11 +148,27 @@ module.exports = async function ticket({ page, width, click, fill, button, dialo
   await click(panel.getByLabel(/ticket-none/));
   await click(button("核查所选成员", panel));
   await panel.getByText(/符合 1 \/ 1/).waitFor();
+  if (process.env.ADMIN_TEST_AREAS === "1") {
+    await fill(panel.getByLabel("查找预期组织"), "独立");
+    await click(panel.getByLabel(/独立分区/));
+    await button("复验并下载交接说明",panel).waitFor({ state: "detached" });
+    await click(button("核查所选成员", panel));
+    await panel.locator("article").getByText(/缺少组织 独立分区.*额外组织 1 个.*物料中心/).waitFor();
+    await panel.getByText(/0 人可承接 · 无人覆盖/).waitFor();
+    assert.equal(await button("复验并下载交接说明", panel).count(),0);
+    await click(panel.getByLabel(/独立分区/));
+    await fill(panel.getByLabel("查找预期组织"), "");
+    await click(panel.getByLabel(/物料中心/));
+    await click(button("核查所选成员", panel));
+    await panel.getByText(/符合 1 \/ 1/).waitFor();
+    await panel.getByText(/1 人可承接 · 仅一人/).waitFor();
+    console.log("PASS 同为一个组织的范围错配被阻断，精确选择后实际覆盖由无人变为一人", width);
+  }
   assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 2));
   const file = page.waitForEvent("download");
   await click(button("复验并下载交接说明", panel));
   const text = await fs.readFile(await (await file).path(), "utf8");
-  assert(text.includes(target) && text.includes("查看、新增") && !/ticket-entry|专员甲|删除|编辑|https?:/i.test(text));
+  assert(text.includes(target) && text.includes("查看、新增") && !/ticket-entry|独立分区|物料中心|专员甲|删除|编辑|https?:/i.test(text));
   if (process.env.ADMIN_TEST_SCREENSHOTS) await panel.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `checklist-${source}-${width}.png`) });
   await click(panel.locator("summary"));
   await panel.locator("article").first().waitFor({ state: "detached" });

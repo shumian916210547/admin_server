@@ -315,3 +315,9 @@ businessRules 由 options 返回。复用已授权列、类型、工作区版本
 服务端返回 organizer 能力。按原工作区版本写入，copy 仅复制当前仍有效的定义，classify 修改本人分类，pin 与 unpin 只改变入口优先级。checkpoint 对有效定义保留单层副本，普通 replace 清除旧配置。restore 与 forget 均消耗副本。响应最多包含旧版是否可用的标记，仅在恢复时重验后返回新的当前定义。读取、比较和写入不提供其他人身份参数。原有容量按含备份在内的全部配置检查。
 
 在一次性集群以 ADMIN_TEST_VIEWS=1 ADMIN_TEST_ORGANIZER=1 npm run test:integration 验证权限和配置漂移。另配 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 和真实 390 或 1440 宽度，核实只读成员退出再登录。
+
+### 名单与组织范围诊断
+
+仅企业管理员可调用 account/setup 的 cohort。限定单表、同租户、一至八名不同成员。名单先按企业和标识集合读取停用与冻结状态，缺一则整批拒绝。仍逐人重载身份。同一请求内可复用同岗且菜单状态一致的按钮集合、同一企业目录索引。只在本次只读诊断生效，不持久化真实授权。业务请求仍逐次检查角色标识、已加载岗位与企业，不使用诊断缓存。目录或按钮变动可能发生在同一批读数之间，不能视为事务快照。
+
+可选 areaIds 为一至三十个启用组织的精确集合。成员的有效组织使用与数据访问相同的下级展开。返回未覆盖标识、额外数量与前 30 个额外标识，交接文件不含这些标识。缺少配套版本时不应执行具体范围交接。隔离回归在 API 侧使用 ADMIN_TEST_AREAS=1 ADMIN_TEST_SETUP=1 ADMIN_TEST_VIEWS=1 npm run test:integration，另配 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_TICKET=library 及 ADMIN_TEST_WIDTH=390 或 1440 运行完整工单。

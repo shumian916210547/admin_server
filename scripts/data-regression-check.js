@@ -31,6 +31,11 @@ new Function("require", "module", "exports", fs.readFileSync(filename, "utf8"))(
 async function main() {
   const { queryRecords, createRecord } = loaded.exports;
   const auth = { isAdmin: true, companyId: "tenant-a", userId: "member-a" };
+  for (const role of [null, "old", { id: "old", get: () => ({ id: "tenant-b" }) }, { id: "new", get: () => ({ id: "tenant-a" }) }]) {
+    await assert.rejects(loaded.exports.readRolePermissions({ ...auth, isAdmin: false, roleId: "old", role }, "RegressionRecord"), { status: 403 });
+  }
+  assert.equal(queries.length,0);
+  console.log("PASS 缺失、未装载、跨企业和标识错位的岗位均在读取按钮前拒绝");
   const draft = {
     className: "Company", nickName: "保留表", organizationScoped: true, generate: true,
     fields: ["code", "Code", "operation"].map((key) => ({ key, label: "编号", type: "String", show: false, search: false })),

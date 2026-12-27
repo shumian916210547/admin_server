@@ -342,7 +342,7 @@ async function getAuthContext(userId) {
     const roleQuery = new Parse.Query("Role");
     roleQuery.includeAll();
     role = await roleQuery.get(roleId, master).catch(() => null);
-    if (role && objectId(role.get("company")) !== companyId) {
+    if (!role || objectId(role.get("company")) !== companyId) {
       role = null;
       roleId = null;
     }
@@ -473,11 +473,13 @@ async function authorizeAction(auth, className, action) {
  * @throws {import("../lib/http-error").HttpError} 未分配页面或岗位时拒绝。无写操作，不跨请求保留权限。
  */
 async function readRolePermissions(auth, className) {
+  // 身份必须携带本次已装载且同企业的岗位，单独的历史指针不足以证明权限。
+  if (!auth.roleId || typeof auth.role?.get !== "function" || objectId(auth.role) !== auth.roleId || objectId(auth.role.get("company")) !== auth.companyId) throw forbidden();
   const routeQuery = new Parse.Query("Route");
   routeQuery.equalTo("targetClass", className);
   routeQuery.equalTo("company", pointer("Company", auth.companyId));
   const route = await routeQuery.first(master);
-  if (!route || !auth.roleId) throw forbidden();
+  if (!route) throw forbidden();
 
   // 新岗位管理页保存 positionManaged 时，Role.module 既是动态菜单来源也是服务端操作的第一道
   // 页面授权边界。这样即使历史 AllotPermission 残留，已移除的页面也不能继续直接调用数据 API。

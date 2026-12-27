@@ -952,6 +952,7 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal(reads, 1);
     const cohort = await send(admin, "cohort", group);
     assert.deepEqual(cohort.data.checks, [checked]);
+    if (process.env.ADMIN_TEST_AREAS === "1") await require("./area-check")({ account,company,send,admin,group });
     assert(!JSON.stringify(cohort.data).includes(account.id));
     console.log("PASS 交接只读权限、跨企整批拒绝、重复和容量防护，四动作实际查询 AllotPermission 一次");
     assert.deepEqual(checked, { listed: true, ready: true, areas: null, actions: { query: true, insert: false, edit: false, remove: false } });
