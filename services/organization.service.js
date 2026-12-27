@@ -434,40 +434,59 @@ async function assertValidParent(auth, organizationId, parentId) {
 }
 
 /**
- * 确认待删除组织没有被任意业务表的 Organization Pointer 字段引用。成员主组织与范围数组由
- * deleteOrganization 单独检查；这里覆盖低代码业务表，避免删除后产生无法定位、无法授权的历史记录。
- * @param {string} organizationId 已完成租户校验的待删除组织 objectId。
- * @returns {Promise<void>} 未发现引用时兑现。
- * @throws {import("../lib/http-error").HttpError} 任意业务字段仍指向该组织时抛出 400，拒绝破坏引用完整性。
+ * @param {string} organizationId 已完成企业归属检查的目标组织标识。
+ * @returns {Promise<boolean>} 只判断是否有业务指针。保留原有跨类完整性检查，不向管理员返回表名、字段名、业务行或其他企业信息。异常中止操作。
  */
-async function assertNoBusinessOrganizationReferences(organizationId) {
+async function businessReferenceExists(organizationId) {
   const schemas = await Parse.Schema.all(master);
-  const organizationPointer = pointer(ORGANIZATION_CLASS, organizationId);
-  const references = [];
-
+  const target = pointer(ORGANIZATION_CLASS, organizationId);
   for (const schema of schemas) {
-    const className = schema.className;
-    if (!className || className === ORGANIZATION_CLASS || className === "_User") continue;
-    const fields = schema.fields || {};
-    const organizationFields = Object.entries(fields).filter(
-      ([, definition]) => definition?.type === "Pointer" && definition.targetClass === ORGANIZATION_CLASS
-    );
-
-    for (const [fieldName] of organizationFields) {
-      const query = new Parse.Query(className);
-      query.equalTo(fieldName, organizationPointer);
-      query.limit(1);
-      if (await query.first(master)) {
-        references.push(`${className}.${fieldName}`);
-        if (references.length >= 5) break;
-      }
+    const table = schema.className;
+    if (!table || table === ORGANIZATION_CLASS || table === "_User") continue;
+    for (const [name, field] of Object.entries(schema.fields || {})) {
+      if (field?.type !== "Pointer" || field.targetClass !== ORGANIZATION_CLASS) continue;
+      const query = new Parse.Query(table);
+      query.equalTo(name, target);
+      query.select("objectId");
+      if (await query.first(master)) return true;
     }
-    if (references.length >= 5) break;
   }
+  return false;
+}
 
-  if (references.length) {
-    throw badRequest(`该组织仍被业务数据引用（${references.join("、")}），不能删除`);
+/**
+ * @param {object} auth 当前企业管理员，不能从请求体派生企业或权限。
+ * @param {string} id 已在当前企业查询并确认的组织标识。
+ * @returns {Promise<object>} 分别统计直接下级、去重成员关联、直接授权。已有关联时业务指针暂未检查，任何查询失败均不能删除。
+ */
+async function dependencies(auth, id) {
+  const company = pointer("Company", auth.companyId);
+  const target = pointer(ORGANIZATION_CLASS, id);
+  const children = new Parse.Query(ORGANIZATION_CLASS).equalTo("company", company).equalTo("parent", target);
+  const primary = new Parse.Query(Parse.User).equalTo("company", company).equalTo("organization", target);
+  const multiple = new Parse.Query(Parse.User).equalTo("company", company).containedIn("organizationIds", [target]);
+  const scope = new Parse.Query(Parse.User).equalTo("company", company).containedIn("organizationScopes", [target]);
+  const [childCount, memberCount, scopeCount] = await Promise.all([
+    children.count(master), Parse.Query.or(primary, multiple).count(master), scope.count(master),
+  ]);
+  if (![childCount, memberCount, scopeCount].every(count => Number.isSafeInteger(count) && count >= 0)) {
+    throw new HttpError(503, "ORG_CHECK_UNAVAILABLE", "暂时无法核实引用");
   }
+  const business = childCount || memberCount || scopeCount ? null : await businessReferenceExists(id);
+  return { childCount, memberCount, scopeCount, business };
+}
+
+/**
+ * @param {object} auth 已认证系统管理员。
+ * @param {string} organizationId 待核对的本企业组织标识。
+ * @returns {Promise<object>} 无副作用的引用快照。跨企返回 404，非管理员返回 403。不会替代删除时的复核。
+ */
+async function inspectDependencies(auth, organizationId) {
+  assertSystemAdministrator(auth);
+  await ensureOrganizationInfrastructure();
+  const id = normalizeObjectId(organizationId, "组织标识");
+  await getTenantOrganization(auth, id);
+  return dependencies(auth, id);
 }
 
 /**
@@ -711,20 +730,10 @@ async function deleteOrganization(auth, organizationId) {
   await ensureOrganizationInfrastructure();
   const id = normalizeObjectId(organizationId, "组织标识");
   const organization = await getTenantOrganization(auth, id);
-  const [organizations, users] = await Promise.all([
-    listTenantRecords(ORGANIZATION_CLASS, auth.companyId, ["parent"]),
-    listTenantRecords(Parse.User, auth.companyId, ["organization", "organizationIds", "organizationScopes"]),
-  ]);
-  if (organizations.some((item) => pointerId(item.get("parent")) === id)) {
-    throw badRequest("请先处理该组织的下级节点，再删除当前组织");
-  }
-  const referenced = users.some((user) =>
-    pointerId(user.get("organization")) === id ||
-    (user.get("organizationIds") || []).some((organization) => pointerId(organization) === id) ||
-    (user.get("organizationScopes") || []).some((scope) => pointerId(scope) === id)
-  );
-  if (referenced) throw badRequest("该组织仍被成员关联组织或组织数据权限引用，不能删除");
-  await assertNoBusinessOrganizationReferences(id);
+  const result = await dependencies(auth, id);
+  if (result.childCount) throw badRequest("请先处理该组织的下级节点，再删除当前组织");
+  if (result.memberCount || result.scopeCount) throw badRequest("该组织仍被成员关联组织或组织数据权限引用，不能删除");
+  if (result.business !== false) throw badRequest("该组织仍被业务数据引用，不能删除");
   await organization.destroy(master);
 }
 
@@ -1046,6 +1055,7 @@ module.exports = {
   createOrganization,
   updateOrganization,
   deleteOrganization,
+  inspectDependencies,
   createOrganizationMember,
   updateOrganizationMember,
   getMemberSnapshot,
