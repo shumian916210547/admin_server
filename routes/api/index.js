@@ -40,6 +40,7 @@ const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
+const { boards } = require("../../services/boards.service");
 const { review } = require("../../services/review.service");
 const { setup } = require("../../services/setup.service");
 const { intake } = require("../../services/intake.service");
@@ -339,6 +340,18 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * 岗位视图及个人指标按用户限流，指标值仅按需计算。
+ * @param {import("express").Request} req 已认证会话、业务表与动作体。
+ * @param {import("express").Response} res 不缓存，错误交统一中间件。 @returns {Promise<void>} 只在显式变更时写工作区。
+ */
+router.post("/boards", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 30, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "BOARDS_BUSY", message: "请稍后再试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await boards(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * 动态业务复核，认证、CSRF 和用户限流后进入领域服务。

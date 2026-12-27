@@ -398,6 +398,18 @@ async function verifyDynamicQuery(admin, other, page) {
   await search.click();
   await rows.getByText("记录-1.25元", { exact: true }).first().waitFor();
   assert.match(await rows.locator("tr").first().innerText(), /记录-1\.25元/);
+  if (process.env.ADMIN_TEST_BOARDS === "1") {
+    await page.getByRole("button", { name: /^个人视图（/ }).click();
+    const fields = page.locator(".el-dialog:visible");
+    const order = fields.locator(".views__row").filter({ hasText: "排序列" }).locator('input[type="checkbox"]');
+    assert(await order.isDisabled());
+    await fields.getByRole("button", { name: "隐藏匹配列" }).click();
+    assert(await order.isChecked());
+    assert.equal(await fields.locator('.views__row input[type="checkbox"]:checked').count(), 1);
+    await page.keyboard.press("Escape");
+    await fields.waitFor({ state: "hidden" });
+    console.log("PASS 批量隐藏保留当前排序字段，退出草稿不修改原表");
+  }
   await name.fill("未提交关键词");
   await page.locator(".el-pager").getByText("2", { exact: true }).click();
   await rows.getByText("订单甲明细", { exact: true }).first().waitFor();
@@ -420,7 +432,7 @@ async function verifyDynamicQuery(admin, other, page) {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
-  if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
+  if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
   if (process.env.ADMIN_TEST_ANALYSIS === "1") {
     // 仅在隔离集群填充，先核对恰好 500 条，再验证 501 条不会返回截断结果。
     const data = { className, columns: ["amount"], filters: [{ field: "name", operator: "equalTo", value: "核对容量" }] };
@@ -699,6 +711,51 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(reader, "submit", { ...body, version: originalRow.updatedAt.toISOString() })).status, 403);
     console.log("PASS 送审开关、匿名/CSRF/租户、禁自审、并发决策、原记录变更、本人消息、归档恢复和事务事件");
   }
+  if (process.env.ADMIN_TEST_BOARDS === "1") {
+    const send = (client, action, values = {}, csrf = true) => api(client, "/api/boards", {
+      method: "POST", csrf, body: { className: "PublishRegression", ...values, action },
+    });
+    const publish = { role: role.data.objectId, days: 7, label: "待核", view };
+    assert.equal((await send({}, "shared")).status, 401);
+    assert.equal((await send(admin, "publish", publish, false)).status, 403);
+    assert.equal((await send(other, "shared")).status, 404);
+    assert.equal((await send(reader, "publish", publish)).status, 403);
+    assert.equal((await send(admin, "publish", { ...publish, role: "other" })).status, 403);
+    assert.equal((await send(admin, "publish", { ...publish, days: 91 })).status, 400);
+    assert.equal((await send(admin, "publish", { ...publish, view: { ...view, company: "foreign" } })).status, 400);
+    const first = await send(admin, "publish", publish);
+    assert.equal(first.status, 200);
+    const shared = await send(reader, "shared");
+    assert.equal(shared.data.items.length, 1);
+    assert.deepEqual(shared.data.items[0].view, view);
+    assert.deepEqual(shared.data.roles, []);
+    assert.equal((await send(reader, "withdraw", { id: first.data.id })).status, 403);
+    assert.equal((await send(admin, "withdraw", { id: first.data.id })).status, 200);
+    assert.equal((await send(reader, "shared")).data.items.length, 0);
+    const second = await send(admin, "publish", publish);
+    await require("../services/workspace-db.service").pool.query("UPDATE admin_workspace.role_view SET valid_until=now()-interval '1 second' WHERE id=$1", [second.data.id]);
+    assert.equal((await send(reader, "shared")).data.items.length, 0);
+    const card = { kind: "sum", label: "正向合计", view, key: "amount", low: null, high: 54, revision: 0 };
+    assert.equal((await send(reader, "add", { ...card, key: "name" })).status, 400);
+    assert.equal((await send(reader, "add", { ...card, low: 56 })).status, 400);
+    const saved = await send(reader, "add", card);
+    assert.equal(saved.status, 200);
+    assert.equal((await send(reader, "add", card)).status, 409);
+    assert.equal((await send(admin, "metrics")).data.items.length, 0);
+    const secondCard = await send(reader, "add", { ...card, kind: "maximum", label: "最大单笔", revision: 1 });
+    assert.equal(secondCard.status, 200);
+    const items = (await send(reader, "measure")).data.items;
+    assert.equal(items[1].result.value, 10);
+    assert.equal(items[1].result.at, items[0].result.at);
+    assert.equal(items[0].result.value, 55);
+    assert.equal(items[0].result.count, 11);
+    assert.equal(items[0].result.state, "high");
+    assert.equal((await send(reader, "metrics")).data.items[0].result, undefined);
+    assert.equal((await send(reader, "remove", { id: items[0].id, revision: 2 })).status, 200);
+    assert.equal((await send(reader, "remove", { id: items[1].id, revision: 3 })).status, 200);
+    assert.equal((await send(reader, "metrics")).data.items.length, 0);
+    console.log("PASS 岗位发布管理员边界、跨企/CSRF、主动撤回与过期、指标隔离及区间求和、版本并发和清理");
+  }
   if (process.env.ADMIN_TEST_INTAKE === "1") await verifyIntake(admin, other, reader);
   if (process.env.ADMIN_TEST_GOVERNANCE === "1") {
     const context = await browser.newContext({ storageState: await page.context().storageState(), reducedMotion: "reduce", serviceWorkers: "block" });
@@ -722,6 +779,12 @@ async function verifyViews(admin, other, page, company, route) {
   }
   account.unset("role");
   await account.save(null, master);
+  if (process.env.ADMIN_TEST_BOARDS === "1") {
+    for (const action of ["shared", "measure", "metrics"]) {
+      assert.equal((await api(reader, "/api/boards", { method: "POST", body: { className: "PublishRegression", action } })).status, 403);
+    }
+    console.log("PASS 撤权后旧登录无法读取岗位视图和本人指标");
+  }
   if (process.env.ADMIN_TEST_FLOW === "1") {
     for (const action of ["info", "inbox", "mine"]) {
       const result = await api(reader, "/api/review", { method: "POST", body: { action, className: "PublishRegression" } });
@@ -1221,7 +1284,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
-    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);

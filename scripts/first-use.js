@@ -346,6 +346,25 @@ module.exports = async function firstUse(browser) {
       console.log("PASS 管理员规则、已有行检查、TSV/CSV、映射、组织隔离、忽略列不上传、预览、取消、确认和真实刷新");
     }
 
+    const boards = process.env.ADMIN_TEST_BOARDS === "1";
+    if (boards) {
+      const adminForm = page.locator(".common-table__filters");
+      const status = adminForm.locator(".el-form-item").filter({ hasText: "状态" });
+      await fill(status.locator("input.el-input__inner"), "待复核");
+      await click(status.getByText("精确匹配", { exact: true }));
+      await click(button("查询", adminForm));
+      await page.getByText(/共\s*2\s*条/).first().waitFor();
+      await click(button("岗位与指标"));
+      await click(button("发布当前视图", dialog()));
+      await fill(dialog().getByLabel("方案名称"), "岗位待核");
+      const option = dialog().getByLabel("接收岗位").locator("option").filter({ hasText: "库存只读" });
+      await dialog().getByLabel("接收岗位").selectOption(await option.getAttribute("value"));
+      await click(button("确认发布", dialog()));
+      await click(page.locator(".el-message-box").getByRole("button", { name: "继续执行" }));
+      await button("撤回发布", dialog()).waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+    }
     const reviewing = process.env.ADMIN_TEST_FLOW === "1";
     const approver = page;
     /** @returns {Promise<void>} 仅确认明确呈现的复核动作。 */
@@ -462,12 +481,67 @@ module.exports = async function firstUse(browser) {
       await press("Escape");
       await panel.waitFor({ state: "hidden" });
     }
+    if (boards) {
+      await click(button("岗位与指标"));
+      await dialog().getByText("岗位待核").waitFor();
+      assert.equal(await button("发布当前视图", dialog()).count(), 0);
+      await click(button("应用岗位视图", dialog()));
+      await page.getByText(/共\s*2\s*条/).first().waitFor();
+      assert.equal(await table.getByText("支架", { exact: true }).count(), 0);
+      await click(button("岗位与指标"));
+      await click(button("我的指标", dialog()));
+      await click(button("新建指标", dialog()));
+      await fill(dialog().getByLabel("方案名称"), "待复核库存总量");
+      await dialog().getByLabel("统计方式").selectOption("sum");
+      await dialog().getByLabel("指标字段").selectOption("stock");
+      await fill(dialog().getByLabel("指标上限"), "2");
+      await click(button("保存指标", dialog()));
+      await dialog().getByText("待复核库存总量").waitFor();
+      await click(button("检查全部指标", dialog()));
+      await dialog().getByText("3 · 高于上限", { exact: true }).waitFor();
+      assert(await dialog().locator(".board").evaluate((box) => box.scrollWidth <= box.clientWidth + 1));
+      const pending = page.waitForEvent("download");
+      await click(button("导出本次指标", dialog()));
+      const csv = await fs.readFile(await (await pending).path(), "utf8");
+      assert(csv.includes("高于上限") && !csv.includes("垫片") && csv.includes('"3","2"'));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `board-${width}.png`) });
+      await click(button("查看指标明细", dialog()));
+      await dialog().waitFor({ state: "hidden" });
+      await page.getByText(/共\s*2\s*条/).first().waitFor();
+      await click(button("恢复原表"));
+      await page.getByText(process.env.ADMIN_TEST_INTAKE === "1" ? /共\s*5\s*条/ : /共\s*3\s*条/).first().waitFor();
+      if (width === 390 && !await page.locator(".common-table__filters").isVisible()) await click(button("展开筛选 · 0 项"));
+      console.log("PASS 真实管理员发布与只读岗位应用，阈值、样本、指标下载和按原查询钻取");
+    }
     const form = page.locator(".common-table__filters");
     await fill(form.locator(".el-form-item").filter({ hasText: "状态" }).locator("input.el-input__inner"), "待复核");
     await click(form.locator(".el-form-item").filter({ hasText: "状态" }).getByText("精确匹配", { exact: true }));
     await click(button("查询", form));
     await page.getByText(/共\s*2\s*条/).first().waitFor();
     await click(page.getByRole("button", { name: /^个人视图（/ }));
+    if (boards) {
+      const search = dialog().getByPlaceholder("查找字段名或标识");
+      const order = () => dialog().locator(".views__row .el-checkbox__label").allTextContents();
+      const initial = await order();
+      await fill(search, "t");
+      const first = dialog().locator(".views__row:visible").first();
+      const nameBefore = await first.locator(".el-checkbox__label").textContent();
+      await click(first.getByRole("button", { name: /^下移/ }));
+      assert.notEqual(await first.locator(".el-checkbox__label").textContent(), nameBefore);
+      const moved = await order();
+      assert.equal(moved.filter((v, i) => initial[i] !== v).length, 2);
+      await click(first.getByRole("button", { name: /^下移/ }));
+      assert.deepEqual(await order(), initial);
+      await fill(search, "stock");
+      await dialog().getByText("库存", { exact: true }).waitFor();
+      assert.equal(await dialog().getByText("状态", { exact: true }).isVisible(), false);
+      await click(button("隐藏匹配列", dialog()));
+      assert.equal(await dialog().locator(".views__row:visible input").first().isChecked(), false);
+      await click(button("显示匹配列", dialog()));
+      await fill(search, "不存在字段");
+      await dialog().getByText(/没有匹配的列/).waitFor();
+      await fill(search, "");
+    }
     await fill(dialog().getByPlaceholder("视图名称，如待处理订单"), "待复核物料");
     for (const key of ["所属组织", "更新日期"]) await click(dialog().getByText(key, { exact: true }));
     await click(button("保存新视图", dialog()));
@@ -579,6 +653,13 @@ module.exports = async function firstUse(browser) {
     measure("独立浏览器恢复、只读拒写和可见列导出");
     await page.close();
     await login("ledger-other", password);
+    if (boards) {
+      const forbidden = await page.request.post(origin + "/api/boards", {
+        headers: { Origin: origin, "X-CSRF-Token": await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf")) },
+        data: { className: "MaterialLedger", action: "shared" },
+      });
+      assert.equal(forbidden.status(), 403);
+    }
     await click(button("搜索菜单"));
     await fill(dialog().getByPlaceholder("输入菜单、模块或路径"), target);
     await dialog().getByText(/没有匹配的可用菜单/).waitFor();

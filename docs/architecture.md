@@ -137,3 +137,9 @@ flowchart LR
 ### 质量规则配置历史
 
 `POST /api/intake` 的 historyList、exportPolicy、comparePolicy、applyPolicy 仅企业管理员可用，复用表权限、限流和 CSRF。004 按企业、表、版本建立私有历史。手工保存、移交和恢复通过同一 PostgreSQL 语句写当前版本与历史。移交预览摘要用于检测输入变化，不作为授权凭据，提交需重新鉴权和复算。没有连接其他环境或执行上传内容的路径。`ADMIN_TEST_INTAKE=1 ADMIN_TEST_POLICY=1` 覆盖跨租户及竞争，另加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 复测实际文件和两种宽度。
+
+### 岗位视图和个人指标
+
+`POST /api/boards` 使用 authenticate、csrfGuard、账户限流。岗位视图在私有工作区 005，企业管理员显式发布前核对岗位页面与查询权限；读取时再次使用真实公司与当前角色。停用或撤回不更改授权。个人指标用按公司、用户、表隔离的 preferences；每次按需调用受限分析，客户端不能提交聚合表达式。移除未授权配置不会删除业务记录。
+
+隔离环境运行 `ADMIN_TEST_BOARDS=1 npm run test:integration`，再增加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 检查管理员发布和操作员应用、设置指标、导出并回看业务行。

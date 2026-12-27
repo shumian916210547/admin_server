@@ -28,3 +28,13 @@ for (const change of [
   { where: { ...view.where, String: { $ne: "x" } } }, { where: { ...view.where, String: "x".repeat(201) } },
 ]) assert.throws(() => validateView({ ...view, ...change }, fields), { status: 400 });
 console.log("PASS 视图标量、区间、精确匹配、列与排序约束，拒绝保留字段及运算符");
+
+const board = require("../services/board-rules");
+assert.deepEqual(board.filters({ where: { amount: [0,null], flag: false, name: "甲" }, exact: { name: true } },
+  { amount: { type: "Number" }, flag: { type: "Boolean" }, name: { type: "String" } }).map((v) => v.value), [0, false, "甲"]);
+assert.equal(board.evaluate({ kind: "average", low: 1, high: null }, [[0], [null]]).state, "low");
+assert.equal(board.evaluate({ kind: "sum", low: 0, high: null }, [[null]]).state, "empty");
+assert.equal(board.evaluate({ kind: "count", low: 0, high: 0 }, []).value, 0);
+assert.equal(board.evaluate({ kind: "sum", low: null, high: 0 }, [[1],[0]]).state, "high");
+assert.equal(board.evaluate({ kind: "minimum", low: 0, high: 1 }, [[1],[0]]).state, "ok");
+console.log("PASS 主动指标的零值、布尔、区间、缺失样本与阈值边界");
