@@ -11,10 +11,48 @@ function tenant(auth, type) {
 }
 
 /**
- * @param {object} auth 当前管理员。 @param {string} name 企业业务表名。
+ * @param {object} auth 当前企业管理员。 @param {string} routeId 已核对的唯一业务页。 @param {string} moduleId 当前挂载。
+ * @returns {Promise<object>} 仅列单页、单模块、单条受管配置的查看或填报岗位。查询溢出时不作不完整的权限推断。
+ * 只读两张企业配置表。不查询已任职的人员，也不用于替代正式成员授权。
+ */
+async function choices(auth, routeId, moduleId) {
+  const roles = await tenant(auth, "Role").equalTo("positionManaged", true)
+    .containedIn("module", [pointer("Route", routeId)]).select("name", "systemKey", "module")
+    .ascending("objectId").limit(41).find(master);
+  if (roles.length > 40) return { limited: true, items: [] };
+  const eligible = roles.filter(role => {
+    const links = role.get("module");
+    return !role.get("systemKey") && typeof role.get("name") === "string" && role.get("name").trim() &&
+      Array.isArray(links) && links.length === 2 &&
+      links.some(p => p?.className === "Route" && p.id === routeId) &&
+      links.some(p => p?.className === "Module" && p.id === moduleId);
+  });
+  if (!eligible.length) return { items: [] };
+  const records = await tenant(auth, "AllotPermission")
+    .containedIn("role", eligible.map(role => pointer("Role", role.id)))
+    .select("role", "routes", "routePermissions", "positionManaged").limit(81).find(master);
+  if (records.length > 80) return { limited: true, items: [] };
+  const items = [];
+  for (const role of eligible) {
+    const matched = records.filter(row => objectId(row.get("role")) === role.id);
+    if (matched.length !== 1 || matched[0].get("positionManaged") !== true) continue;
+    const links = matched[0].get("routes");
+    const mapping = matched[0].get("routePermissions");
+    if (!Array.isArray(links) || links.length !== 1 || links[0]?.className !== "Route" || links[0].id !== routeId ||
+        !mapping || Object.keys(mapping).length !== 1 || !Object.hasOwn(mapping,routeId)) continue;
+    const codes = mapping[routeId];
+    if (!Array.isArray(codes) || !codes.includes("permission:query") ||
+        !codes.every(code => ["permission:query","permission:insert"].includes(code))) continue;
+    items.push({ id: role.id, name: role.get("name"), insert: codes.includes("permission:insert") });
+  }
+  return { items };
+}
+
+/**
+ * @param {object} auth 当前管理员。 @param {string} name 企业业务表名。 @param {boolean} [withChoices] 仅成员页显式请求可选的单页岗位。
  * @returns {Promise<object>} 读实时路由与菜单挂载。只认唯一生成页，歧义时不做可访问推断。无写入。
  */
-async function inspectPage(auth, name) {
+async function inspectPage(auth, name, withChoices = false) {
   await businessFields(auth, name);
   const matches = await tenant(auth, "Route").equalTo("targetClass", name).limit(2).find(master);
   const page = matches[0];
@@ -28,6 +66,8 @@ async function inspectPage(auth, name) {
   const safe = (path) => typeof path === "string" && /^[A-Za-z0-9][A-Za-z0-9_/-]*$/.test(path);
   const mounted = !["home", "personalCenter", "404"].includes(menus[0]?.get("path")) && page.get("menu") === true && safe(page.get("path")) && menus.length === 1 && safe(menus[0].get("path"));
   return { name, title: String(page.get("name") || name).slice(0, 80), pageId: page.id, scoped, areaReview: scoped, mounted,
+    canDraftMenu: !menus.length && page.get("menu") === true && safe(page.get("path")),
+    ...(mounted && withChoices ? { choices: await choices(auth, page.id, menus[0].id) } : {}),
     path: mounted ? "/" + menus[0].get("path") + "/" + page.get("path") : "",
     problem: mounted ? "" : "请确认页面及模块菜单均已显示，路径有效且只有一个可见挂载" };
 }
@@ -95,7 +135,7 @@ async function setup(auth, body) {
   if (!name && action === "read") return { revision: previous.revision };
   if (!name) throw badRequest("请先选择业务表");
   let page;
-  try { page = await inspectPage(auth, name); }
+  try { page = await inspectPage(auth, name, ["read", "diagnose"].includes(action) && body.seats === true); }
   catch (error) {
     if (action === "read" && error.status === 404) return { revision: previous.revision, page: { name, problem: "业务表已失效，请结束后重新选择" } };
     throw error;
