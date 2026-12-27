@@ -283,15 +283,29 @@ function serialize(record, className) {
   return sanitizeSerialized(json, className);
 }
 
+// 只在本进程共享物理 Schema 目录，绝不合并用户、企业或岗位查询。
+let pendingDirectory = null;
+
+/**
+ * @returns {Promise<Map<string, object>>} 冷读共用同一请求。目录失效后等待读取最新一代，旧响应不覆盖新缓存。
+ * @throws {Error} 获取失败向所有等待者传播，不保留失败结果，也不复用过期目录。
+ */
 async function allSchemas() {
   if (schemaCache && schemaCacheExpiresAt > Date.now()) return schemaCache;
-  const schemas = await Parse.Schema.all(master);
-  schemaCache = new Map(schemas.map((schema) => [schema.className, schema]));
-  schemaCacheExpiresAt = Date.now() + 60_000;
-  return schemaCache;
+  if (pendingDirectory) return pendingDirectory;
+  const task = Promise.resolve().then(() => Parse.Schema.all(master)).then((schemas) => {
+    if (pendingDirectory !== task) return allSchemas();
+    schemaCache = new Map(schemas.map((schema) => [schema.className, schema]));
+    schemaCacheExpiresAt = Date.now() + 60_000;
+    return schemaCache;
+  }).finally(() => { if (pendingDirectory === task) pendingDirectory = null; });
+  pendingDirectory = task;
+  return task;
 }
 
+/** @returns {void} 使本进程的目录和未完成请求同时失效，不影响其他进程。 */
 function clearSchemaCache() {
+  pendingDirectory = null;
   schemaCache = null;
   schemaCacheExpiresAt = 0;
 }

@@ -73,6 +73,77 @@ async function scale(page, update) {
     await panel.getByRole("button", { name: "选择全部匹配" }).click();
     await panel.getByText(/已选择 501 条/).waitFor();
   }
+  if (process.env.ADMIN_TEST_PAGING === "1") {
+    // 仅挂起请求发送时点，所有响应来自真实 Parse/BFF，不替换数据。
+    const path = "**/api/data/query";
+    const offsets = [];
+    let hold;
+    /** @returns {{promise: Promise<void>, resolve: Function}} 仅用于本轮请求放行，不依赖运行时 Promise 扩展。 */
+    function barrier() {
+      let resolve;
+      const promise = new Promise((done) => { resolve = done; });
+      return { promise, resolve };
+    }
+    /** @param {object} route 真实请求。 @returns {Promise<void>} 记录偏移并在测试选择暂停后原样放行。 */
+    const observe = async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.className === "PublishRegression" && body.limit === 500) {
+        offsets.push(body.skip || 0);
+        if (hold) {
+          hold.received.resolve();
+          await hold.resume.promise;
+        }
+      }
+      await route.continue();
+    };
+    await page.route(path, observe);
+    try {
+      await form.getByRole("button", { name: "导出", exact: true }).click();
+      for (const mode of ["stop","continue"]) {
+        hold = { received: barrier(), resume: barrier() };
+        if (mode === "stop") await panel.getByText("本次查询全部页", { exact: true }).click();
+        else await panel.getByRole("button", { name: "重新加载" }).click();
+        await page.getByRole("button", { name: "暂停读取" }).waitFor();
+        const timer = AbortSignal.timeout(15000);
+        await Promise.race([hold.received.promise, new Promise((resolve, reject) =>
+          timer.addEventListener("abort", () => reject(new Error("未收到受控分页请求")), { once: true }))]);
+        await panel.getByRole("button", { name: "暂停读取" }).click();
+        hold.resume.resolve();
+        hold = null;
+        await panel.getByText(/已暂停 · 500 \/ 501/).waitFor();
+        assert(await panel.getByRole("button", { name: "确认", exact: true }).isDisabled());
+        assert.equal(await panel.locator(".el-table__row").count(), 0);
+        if (mode === "stop") {
+          await panel.getByRole("button", { name: "停止读取" }).click();
+          await panel.getByText(/未保留部分结果/).waitFor();
+          assert.deepEqual(offsets, [0]);
+        } else await panel.getByRole("button", { name: "继续读取" }).click();
+      }
+      await panel.getByText(/已加载 501 条/).waitFor();
+      assert.deepEqual(offsets, [0,0,500]);
+      await panel.getByLabel("起始序号").fill("498");
+      await panel.getByLabel("截止序号").fill("502");
+      await panel.getByRole("button", { name: "选入区间" }).click();
+      await panel.getByText(/有效的起止序号/).waitFor();
+      await panel.getByLabel("截止序号").fill("501");
+      await panel.getByRole("button", { name: "选入区间" }).click();
+      await panel.getByText(/已选择 4 条/).waitFor();
+      await panel.getByLabel("起始序号").fill("499");
+      await panel.getByLabel("截止序号").fill("500");
+      await panel.getByRole("button", { name: "移出区间" }).click();
+      await panel.getByText(/已选择 2 条/).waitFor();
+      await panel.getByLabel("预览段号").fill("11");
+      await panel.getByLabel("预览段号").press("Enter");
+      await panel.getByText("预览 11 / 11").waitFor();
+      assert.equal(await panel.locator(".el-table__row").count(), 1);
+      await panel.getByRole("button", { name: "取消", exact: true }).click();
+      await panel.waitFor({ state: "hidden" });
+      console.log("PASS 501 行实表中途暂停、停止、从头重查与继续，请求偏移 0、0、500，跨段区间增减和键盘直达末段");
+    } finally {
+      hold?.resume.resolve();
+      await page.unroute(path, observe);
+    }
+  }
   await open();
   await panel.getByRole("button", { name: "下一段" }).click();
   await panel.getByText("预览 2 / 11").waitFor();

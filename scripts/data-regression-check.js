@@ -113,6 +113,42 @@ async function main() {
   assert(scoped.includes("member-a") && scoped.includes("member-b") && scoped.includes('"$and"'));
   console.log("PASS 新日期条件仍与当前用户范围取交集，不能覆盖授权条件");
 
+  // 通过实际的组织范围判断入口验证并发与缓存失效，隔离替换的仅为 Schema 传输。
+  const { isOrganizationScopedClass, clearSchemaCache } = loaded.exports;
+  const schemaSource = Parse.Schema.all;
+  const physical = [{ className: "CacheProbe", fields: { organization: { type: "Pointer", targetClass: "Organization" } } }];
+  /** @returns {Promise<boolean>} 同一个业务类是否受组织边界约束。 */
+  const probeScope = () => isOrganizationScopedClass("CacheProbe");
+  let requests = 0;
+  try {
+    clearSchemaCache();
+    Parse.Schema.all = async () => { requests++; return physical; };
+    assert((await Promise.all(Array.from({ length: 32 }, probeScope))).every(Boolean));
+    console.log("MEASURE 并发 32 个范围读取，全局 Schema 传输次数", requests);
+    assert.equal(requests, 1);
+    clearSchemaCache();
+    const pending = Promise.withResolvers();
+    let first = true;
+    Parse.Schema.all = async () => {
+      if (first) { first = false; return pending.promise; }
+      return physical;
+    };
+    const late = probeScope();
+    await Promise.resolve();
+    clearSchemaCache();
+    assert.equal(await probeScope(), true);
+    pending.resolve([{ className: "CacheProbe", fields: {} }]);
+    const lateResult = await late;
+    const after = await probeScope();
+    console.log("MEASURE 配置失效前的慢请求与后续范围判断", lateResult, after);
+    assert(lateResult && after);
+    clearSchemaCache();
+    Parse.Schema.all = async () => { throw new Error("临时配置故障"); };
+    await assert.rejects(probeScope(), /临时配置故障/);
+    Parse.Schema.all = async () => physical;
+    assert.equal(await probeScope(), true);
+    console.log("PASS 并发只读目录合并、失效前迟到目录不会覆盖新组织边界、故障拒绝后立即可重试");
+  } finally { Parse.Schema.all = schemaSource; clearSchemaCache(); }
   require("parse-server");
   const { makeExecutableSchema } = require("@graphql-tools/schema");
   const { graphql } = require("graphql");
