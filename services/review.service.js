@@ -1,0 +1,197 @@
+"use strict";
+const { randomUUID } = require("node:crypto");
+const { badRequest, forbidden, notFound, HttpError } = require("../lib/http-error");
+const { businessFields, queryRecords } = require("./parse-data.service");
+const { pool, conflict } = require("./workspace-db.service");
+const { inputs, filter, readableColumns } = require("./review-rules");
+
+/**
+ * @param {Function} handler 经领域授权、只使用固定参数 SQL 的工作区操作。
+ * @returns {Promise<object>} 同一事务提交状态、审计与通知，不包含 Parse 业务写入。并发冲突 409，存储不可用 503。
+ */
+async function transact(handler) {
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const result = await handler(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    if (client) await client.query("ROLLBACK").catch(() => {});
+    if (error instanceof HttpError) throw error;
+    if (error.code === "23505") throw conflict();
+    throw new HttpError(503, "REVIEW_STORE", "复核工作区暂不可用，请先刷新核对结果");
+  } finally { client?.release(); }
+}
+
+/**
+ * @param {object} ctx 可信身份、企业表与字段。 @param {string[]} ids 候选记录。 @param {boolean} [details] 是否需要展示业务值。
+ * @returns {Promise<Map>} 仅返回当前用户通过正常查询入口能读取的行；列表只取标识和版本。业务值不入工作区。
+ */
+async function visible(ctx, ids, details = false) {
+  if (!ids.length) return new Map();
+  const keys = details ? ctx.columns.map((col) => col.key) : [];
+  const result = await queryRecords(ctx.auth, { className: ctx.name, limit: 500, select: ["updatedAt", ...keys],
+    filters: [{ field: "objectId", operator: "containedIn", value: [...new Set(ids)] }] });
+  return new Map(result.data.filter((record) => ids.includes(record.objectId)).map((record) => [record.objectId, record]));
+}
+
+/** @param {object} ctx 可信上下文。 @param {string} id 待复核原记录。 @returns {Promise<object>} 以实际更新时间绑定送审版本，失效/越权均不显示。 */
+async function original(ctx, id) {
+  const row = (await visible(ctx, [id], true)).get(id);
+  if (!row || typeof row.updatedAt !== "string") throw notFound("原记录不可访问");
+  return { version: row.updatedAt, values: ctx.columns.map(({ key, label, type }) => {
+    const value = type === "Date" ? row[key]?.iso : row[key];
+    const scalar = ["number", "string", "boolean"].includes(typeof value);
+    const full = scalar ? String(value) : "";
+    return { key, label, text: full.slice(0, 512), cut: full.length > 512 };
+  }) };
+}
+
+/** @param {object} ctx 会话和表。 @param {object} db 事务客户端。 @param {string} kind 事件。 @param {string} detail 说明。 @param {string|null} id 申请标识。 @returns {Promise<void>} 只追加本表审计。 */
+async function log(ctx, db, kind, detail, id) {
+  await db.query("INSERT INTO admin_workspace.review_event(company_id,class_name,actor,kind,detail,request_id) VALUES($1,$2,$3,$4,$5,$6)",
+    [...ctx.scope, ctx.auth.userId, kind, detail, id]);
+}
+
+/** @param {object} ctx 管理员。 @param {object} data 已校验版本、启用开关与时限。 @returns {Promise<object>} 乐观更新并记账，旧申请截止时间保持不变。 */
+async function configure(ctx, data) {
+  return transact(async (db) => {
+    const args = [...ctx.scope, data.enabled, data.hours];
+    const sql = !data.revision ?
+      "INSERT INTO admin_workspace.review_policy(company_id,class_name,enabled,hours,revision) VALUES($1,$2,$3,$4,1) ON CONFLICT DO NOTHING" :
+      "UPDATE admin_workspace.review_policy SET enabled=$3,hours=$4,revision=revision+1 WHERE company_id=$1 AND class_name=$2 AND revision=$5";
+    if (data.revision) args.push(data.revision);
+    const result = await db.query(sql + " RETURNING enabled,hours,revision", args);
+    if (!result.rowCount) throw conflict();
+    await log(ctx, db, data.enabled ? "enabled" : "disabled", "处理时限 " + data.hours + " 小时", null);
+    return result.rows[0];
+  });
+}
+
+/** @param {object} ctx 当前有查询权限的申请人。 @param {object} data 原记录、版本、事由及类型。 @returns {Promise<object>} 仅在管理员明确开启时创建独立申请。同一人同一行限一张在办。 */
+async function submit(ctx, data) {
+  const source = await original(ctx, data.rowId);
+  if (source.version !== data.version) throw conflict();
+  return transact(async (db) => {
+    const policy = (await db.query("SELECT enabled,hours,revision FROM admin_workspace.review_policy WHERE company_id=$1 AND class_name=$2 FOR SHARE", ctx.scope)).rows[0];
+    if (!policy?.enabled) throw forbidden("本表未开放送审");
+    if (data.revision !== policy.revision) throw conflict();
+    const id = randomUUID();
+    const created = await db.query(`INSERT INTO admin_workspace.review_request
+      (company_id,class_name,id,applicant,row_id,row_version,reason,topic,deadline)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now() + $9::integer * interval '1 hour') RETURNING id,deadline`,
+    [...ctx.scope, id, ctx.auth.userId, data.rowId, data.version, data.text, data.topic, policy.hours]);
+    await log(ctx, db, "opened", data.text, id);
+    return created.rows[0];
+  });
+}
+
+/** @param {object} ctx 请求人或管理员。 @param {string} id 申请。 @returns {Promise<object>} 必须同时属于本人或管理员可见申请、当前企业表、当前可见原记录。 */
+async function detail(ctx, id) {
+  const { auth } = ctx;
+  const item = await transact(async (db) => (await db.query(`SELECT * FROM admin_workspace.review_request
+    WHERE company_id=$1 AND class_name=$2 AND id=$3 AND (applicant=$4 OR $5::boolean)`,
+  [...ctx.scope, id, auth.userId, auth.isAdmin])).rows[0]);
+  if (!item) throw notFound();
+  const source = await original(ctx, item.row_id);
+  return { ...item, source, mine: auth.userId === item.applicant, changed: source.version !== item.row_version };
+}
+
+/**
+ * @param {object} ctx 已认证上下文。 @param {object} data withdraw 本人撤回，approved/returned 企业管理员处理，禁止自审。
+ * @returns {Promise<object>} 版本不符不得同意；状态条件更新仅允许一个处理者成功。同步追加事件和个人通知。
+ */
+async function close(ctx, data) {
+  const item = await detail(ctx, data.id);
+  const withdrawing = data.action === "withdrawn";
+  if (withdrawing ? !item.mine : (!ctx.auth.isAdmin || item.mine)) throw forbidden();
+  if (item.state !== "pending") throw conflict();
+  if (data.action === "approved" && (item.changed || item.source.version !== data.version)) {
+    throw new HttpError(409, "REVIEW_CHANGED", "送审后原记录已更新，请退回并重新送审");
+  }
+  return transact(async (db) => {
+    const result = await db.query(`UPDATE admin_workspace.review_request SET state=$4,closer=$5,conclusion=$6,closed_at=now()
+      WHERE company_id=$1 AND class_name=$2 AND id=$3 AND state='pending' RETURNING id,state`,
+    [...ctx.scope, data.id, data.action, ctx.auth.userId, data.text]);
+    if (!result.rowCount) throw conflict();
+    await log(ctx, db, data.action, data.text, data.id);
+    if (!withdrawing) await db.query(`INSERT INTO admin_workspace.review_notice(company_id,class_name,request_id,recipient)
+      VALUES($1,$2,$3,$4)`, [...ctx.scope, data.id, item.applicant]);
+    return result.rows[0];
+  });
+}
+
+/** @param {object} ctx 收件人。 @param {object} data 通知 ID、目标状态和原版本。 @returns {Promise<object>} 权限复查后仅变更本人通知状态。 */
+async function mark(ctx, data) {
+  const item = await detail(ctx, data.id);
+  if (!item.mine) throw forbidden();
+  return transact(async (db) => {
+    const result = await db.query(`UPDATE admin_workspace.review_notice SET state=$5,revision=revision+1
+      WHERE company_id=$1 AND class_name=$2 AND request_id=$3 AND recipient=$4 AND revision=$6 RETURNING revision,state`,
+    [...ctx.scope, data.id, ctx.auth.userId, data.state, data.revision]);
+    if (!result.rowCount) throw conflict();
+    return result.rows[0];
+  });
+}
+
+/**
+ * @param {object} ctx 可信企业表与用户。 @param {object} body mine、inbox 仅本人，queue 和 audit 仅管理员。
+ * @returns {Promise<object>} 以事件/申请创建或通知时间过滤，501 条时拒绝部分统计；逐行与当前组织授权取交集。
+ */
+async function list(ctx, body) {
+  const { state, from, to, topic } = filter(body);
+  const args = [...ctx.scope, state, from, to, topic];
+  const audit = body.action === "audit", inbox = body.action === "inbox", mine = body.action === "mine";
+  const columns = "r.id,r.row_id,r.topic,r.created_at,r.deadline,r.closed_at,r.state,r.reason,r.conclusion";
+  const sql = audit ? `SELECT e.serial_no,e.actor,e.kind,e.detail,e.happened_at,e.request_id AS id,r.row_id,r.topic
+    FROM admin_workspace.review_event e LEFT JOIN admin_workspace.review_request r ON r.id=e.request_id
+    WHERE e.company_id=$1 AND e.class_name=$2 AND ($3='' OR e.kind=$3)` :
+    inbox ? `SELECT ${columns},n.state AS mail,n.sent_at,n.revision FROM admin_workspace.review_notice n
+      JOIN admin_workspace.review_request r ON n.request_id=r.id WHERE n.company_id=$1 AND n.class_name=$2
+      AND ($3='' OR n.state=$3) AND n.recipient=$7 AND r.applicant=$7` :
+      `SELECT ${columns} FROM admin_workspace.review_request r WHERE r.company_id=$1 AND r.class_name=$2
+      AND ($3='' OR r.state=$3)${mine ? " AND r.applicant=$7" : ""}`;
+  if (inbox || mine) args.push(ctx.auth.userId);
+  const date = audit ? "e.happened_at" : inbox ? "n.sent_at" : "r.created_at";
+  const order = audit ? "e.serial_no DESC" : date + " DESC,r.id";
+  const results = await transact(async (db) => (await db.query(sql + ` AND ($4::date IS NULL OR ${date}>=($4::date::timestamp AT TIME ZONE 'UTC'))
+    AND ($5::date IS NULL OR ${date}<(($5::date+1)::timestamp AT TIME ZONE 'UTC'))
+    AND ($6='' OR r.topic=$6) ORDER BY ${order} LIMIT 501`, args)).rows);
+  if (results.length > 500) throw new HttpError(422, "REVIEW_LIMIT", "超过 500 项，请按日期、主题或状态收窄查询");
+  const allowed = await visible(ctx, results.map((row) => row.row_id).filter(Boolean));
+  const items = results.filter((row) => (audit && !row.id) || allowed.has(row.row_id));
+  return { items, asOf: new Date().toISOString() };
+}
+
+/**
+ * @param {object} auth BFF 会话。 @param {object} body 动作、当前业务表和操作参数。
+ * @returns {Promise<object>} 复核工作区结果。每次检查真实表、查询权限和身份，业务行只读。普通成员不得查看他人队列。
+ */
+async function review(auth, body) {
+  const data = inputs(body || {});
+  const action = data.action;
+  if (["queue", "audit", "configure", "approved", "returned"].includes(action) && !auth.isAdmin) throw forbidden();
+  const name = body.className;
+  const fields = await businessFields(auth, name);
+  const ctx = { auth, name, scope: [auth.companyId, name], columns: readableColumns(fields) };
+  if (action === "info") {
+    const policy = await transact(async (db) => (await db.query(
+      "SELECT enabled,hours,revision FROM admin_workspace.review_policy WHERE company_id=$1 AND class_name=$2", ctx.scope)).rows[0]);
+    return { admin: auth.isAdmin, policy: policy || { enabled: false, hours: 24, revision: 0 } };
+  }
+  if (action === "configure") return configure(ctx, data);
+  if (action === "source") return original(ctx, data.rowId);
+  if (action === "submit") return submit(ctx, data);
+  if (action === "detail") {
+    const item = await detail(ctx, data.id);
+    if (!auth.isAdmin) { delete item.applicant; delete item.closer; }
+    delete item.company_id;
+    return item;
+  }
+  if (action === "mark") return mark(ctx, data);
+  if (["queue", "mine", "audit", "inbox"].includes(action)) return list(ctx, body);
+  return close(ctx, data);
+}
+module.exports = { review };

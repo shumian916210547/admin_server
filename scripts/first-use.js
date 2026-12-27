@@ -313,12 +313,75 @@ module.exports = async function firstUse(browser) {
       console.log("PASS 管理员规则、已有行检查、TSV/CSV、映射、组织隔离、忽略列不上传、预览、取消、确认和真实刷新");
     }
 
-    await page.close();
+    const reviewing = process.env.ADMIN_TEST_FLOW === "1";
+    const approver = page;
+    /** @returns {Promise<void>} 仅确认明确呈现的复核动作。 */
+    const confirmReview = async () => click(page.locator(".el-message-box").getByRole("button", { name: "确认操作" }));
+    if (reviewing) {
+      await click(button("业务复核"));
+      await click(button("设置", dialog()));
+      await click(dialog().getByLabel("开放本表送审"));
+      await click(button("保存复核设置", dialog()));
+      await confirmReview();
+      await dialog().getByText(/当前配置版本 1/).waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+    } else await page.close();
     await login("ledger-reader", password);
     await navigate(target);
     const table = page.locator(".common-table__data");
     await table.getByText("支架", { exact: true }).first().waitFor();
     for (const label of ["新建", "修改", "删除"]) assert.equal(await button(label).count(), 0);
+    if (reviewing) {
+      await click(button("业务复核"));
+      await click(button("发起复核", dialog()));
+      assert.equal(await button("设置", dialog()).count(), 0);
+      assert.equal(await button("复核事件", dialog()).count(), 0);
+      const selector = dialog().getByLabel("当前页记录");
+      await selector.selectOption({ index: 1 });
+      await dialog().getByText(/当前记录/).waitFor();
+      await fill(dialog().getByLabel("复核说明"), "=复核登记数量");
+      await click(button("提交复核", dialog()));
+      await confirmReview();
+      await dialog().locator("article").getByText("待处理").waitFor();
+      const operator = page;
+      page = approver;
+      await click(button("业务复核"));
+      await dialog().locator("article").getByText("=复核登记数量").waitFor();
+      await click(button("查看申请", dialog()));
+      await dialog().getByText(/当前记录/).waitFor();
+      await fill(dialog().getByLabel("复核说明"), "已核实登记信息");
+      assert(await dialog().locator(".review").evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `review-${width}.png`) });
+      await click(button("同意复核", dialog()));
+      await confirmReview();
+      await dialog().getByText(/当前条件下暂无记录/).waitFor();
+      await click(button("复核事件", dialog()));
+      await dialog().getByText("匹配 3 项").waitFor();
+      const pending = page.waitForEvent("download");
+      await click(button("下载事件记录", dialog()));
+      const csv = await fs.readFile(await (await pending).path(), "utf8");
+      assert(csv.includes("已核实登记信息") && csv.includes("'=复核登记数量"));
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+      await page.close();
+      page = operator;
+      await click(button("收件箱", dialog()));
+      await dialog().locator("article").getByText("已核实登记信息").waitFor();
+      await click(button("标为已读", dialog()));
+      await dialog().getByText(/当前条件下暂无记录/).waitFor();
+      await dialog().getByLabel("筛选状态").selectOption("read");
+      await click(button("查询清单", dialog()));
+      await click(button("归档消息", dialog()));
+      await dialog().getByText(/当前条件下暂无记录/).waitFor();
+      await dialog().getByLabel("筛选状态").selectOption("archived");
+      await click(button("查询清单", dialog()));
+      await click(button("恢复到已读", dialog()));
+      await dialog().getByText(/当前条件下暂无记录/).waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+      console.log("PASS 真实双账号送审、管理员处理、事件导出公式防护、个人通知已读及归档恢复");
+    }
     if (process.env.ADMIN_TEST_ANALYSIS === "1") {
       await click(button("数据核对"));
       const panel = page.getByRole("dialog", { name: "数据核对" });
@@ -491,6 +554,13 @@ module.exports = async function firstUse(browser) {
       data: { className: "MaterialLedger" },
     });
     assert.equal(rejected.status(), 403);
+    if (reviewing) {
+      const result = await page.request.post(origin + "/api/review", {
+        headers: { Origin: origin, "X-CSRF-Token": await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf")) },
+        data: { className: "MaterialLedger", action: "inbox" },
+      });
+      assert.equal(result.status(), 403);
+    }
     if (process.env.ADMIN_TEST_ANALYSIS === "1") {
       const forbidden = await page.request.post(origin + "/api/data/analysis/snapshot", {
         headers: { Origin: origin, "X-CSRF-Token": await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf")) },
