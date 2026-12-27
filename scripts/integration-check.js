@@ -907,6 +907,7 @@ async function verifyViews(admin, other, page, company, route) {
   const username = `reader-${crypto.randomUUID()}`;
   const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
   const reader = await login(username, password);
+  if (process.env.ADMIN_TEST_CATALOG === "1") await require("./catalog-browser")({ api,admin,reader,other,company,page });
   if (process.env.ADMIN_TEST_IDENTITY === "1") await require("./session-response-check")({ api,admin,reader });
   if (process.env.ADMIN_TEST_SAVES === "1") {
     const className = "PublishRegression";

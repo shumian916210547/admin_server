@@ -1257,7 +1257,23 @@ async function governanceReport(auth) {
   });
 }
 
+/**
+ * @param {object} auth 当前请求核实的企业管理员。 @param {object} input 仅允许 inventory。
+ * @returns {Promise<object>} 当前企业字段清单，不查询业务行，不缓存租户记录或返回外部引用。
+ * 仅用一次真实物理目录查询和一次本企业配置查询，超过限制拒绝出具部分清单。
+ */
+async function schemaCatalog(auth, input) {
+  if (!auth.isAdmin) throw forbidden();
+  if (input?.action !== "inventory" || Object.keys(input).length !== 1) throw badRequest("只支持读取当前企业字段清单");
+  const query = new Parse.Query("Schema").equalTo("company", pointer("Company", auth.companyId))
+    .select("name", "nickName", "fields").ascending("objectId").limit(501);
+  const [rows, physical] = await Promise.all([query.find(master), Parse.Schema.all(master)]);
+  const blocked = new Set([...BLOCKED_CLASSES, ...PROTECTED_SCHEMA_CLASSES, ...GLOBAL_READ_CLASSES]);
+  return require("./schema-catalog").buildCatalog(rows, physical, blocked);
+}
+
 module.exports = {
+  schemaCatalog,
   governanceReport,
   inspectDraft,
   checkDraftFields,
