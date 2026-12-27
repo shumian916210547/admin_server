@@ -4,6 +4,7 @@ const { badRequest, HttpError } = require("../lib/http-error");
 const { isTextSelection } = require("./text-selection");
 const { businessFields, queryRecords } = require("./parse-data.service");
 
+const { projection, calculate } = require("./report-rules");
 const reserved = new Set(["company", "organization", "operation", "ACL", "objectId", "authData", "sessionToken", "password", "constructor", "prototype"]);
 /** @param {object} field 授权字段定义。 @returns {boolean} 仅允许简单类型，不展开指针。 */
 const isScalar = (field) => ["Number", "Boolean", "String", "Date"].includes(field?.type);
@@ -24,9 +25,29 @@ function scalar(value, type) {
 }
 
 /**
+ * @param {Array<object>} data 已授权、限制行数的 Parse 查询结果。 @param {string[]} columns 已验证的展示列。
+ * @param {object} fields 授权列类型。 @returns {Array<Array>} 逐行计算完整二维 JSON 的 UTF-8 字节数。
+ * @throws {HttpError} 超过 1 MiB 当行终止，避免二次序列化整批数据，不改变上游查询大小。
+ */
+function boundedRows(data, columns, fields) {
+  const rows = [];
+  let bytes = 2;
+  for (const source of data) {
+    const row = columns.map((key) => {
+      const value = source[key];
+      return value == null ? null : scalar(value, fields[key].type);
+    });
+    bytes += (rows.length ? 1 : 0) + Buffer.byteLength(JSON.stringify(row));
+    if (bytes > 1024 * 1024) throw new HttpError(422, "ANALYSIS_BYTES", "核对内容超过 1 MiB，请减少字段或行数");
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
  * @param {object} auth 认证中间件上下文。 @param {object} input 业务表名、当前展示列、已提交筛选和排序。
- * @param {{countOnly?:boolean}} [options] 行数卡只读授权总量，不返回原行。公开核对接口不提供此选项。
- * @returns {Promise<object>} 单次查询内至多 500 行、24 列的可见值，无对象 ID 或指针，无持久化。
+ * @param {{countOnly?:boolean,report?:object}} [options] report 仅为服务内部汇总定义，不传给客户端。 行数卡只读授权总量，不返回原行。公开核对接口不提供此选项。
+ * @returns {Promise<object>} 核对至多 500 行、24 列，内部试算最多 2000 行、3 列的可见值，无对象 ID 或指针，无持久化。
  * @throws {HttpError} 继承查询权限和租户/组织边界，非法条件 400，容量或计数变化 422。
  */
 async function analyze(auth, input, options = {}) {
@@ -38,6 +59,12 @@ async function analyze(auth, input, options = {}) {
     !Array.isArray(columns) || !columns.length || columns.length > 24 || new Set(columns).size !== columns.length ||
     columns.some((key) => !allowed.has(key) || !fields[key].isTable) || !Array.isArray(filters) || filters.length > 40) {
     throw badRequest("请选择 1 至 24 个已授权的业务展示列并使用有效筛选");
+  }
+  const reporting = !!options.report;
+  const bound = reporting ? 2000 : 500;
+  if (reporting && columns.some((key) => fields[key].editComponent === "ElInputPassword" ||
+      (key === options.report.group ? !["String", "Boolean"].includes(fields[key].type) : fields[key].type !== "Number"))) {
+    throw badRequest("汇总需要数字列，分组需要文本或是非列");
   }
   const checked = filters.map((item) => {
     const { field, operator, value } = item || {};
@@ -54,16 +81,22 @@ async function analyze(auth, input, options = {}) {
     throw badRequest("无法核对该排序字段");
   }
   const order = sort === undefined ? { descending: "createdAt,objectId" } : { sort };
-  const result = await queryRecords(auth, { className, filters: checked, ...order, limit: 500, select: columns }, { countOnly: options.countOnly });
+  const result = await queryRecords(auth, { className, filters: checked, ...order, limit: bound, select: columns }, { countOnly: options.countOnly, report: reporting });
   if (options.countOnly === true) return { count: result.count, checkedAt: new Date().toISOString() };
-  if (result.count > 500 || result.count !== result.data.length) {
-    throw new HttpError(422, "ANALYSIS_LIMIT", "超过 500 条或查询期间数量变化，请收窄条件后重试");
+  if (result.count > bound || result.count !== result.data.length) {
+    throw new HttpError(422, "ANALYSIS_LIMIT", "超过 " + bound + " 条或查询期间数量变化，请收窄条件后重试");
   }
-  const rows = result.data.map((row) => columns.map((key) => row[key] == null ? null : scalar(row[key], fields[key].type)));
-  if (Buffer.byteLength(JSON.stringify(rows)) > 1024 * 1024) {
-    throw new HttpError(422, "ANALYSIS_BYTES", "核对内容超过 1 MiB，请减少字段或行数");
-  }
+  const rows = boundedRows(result.data, columns, fields);
   return { checkedAt: new Date().toISOString(), columns: columns.map((key) => ({ key, type: fields[key].type })), rows };
 }
 
-module.exports = { analyze };
+/**
+ * @param {object} auth 已认证用户。 @param {object} input 汇总定义与当前筛选。
+ * @returns {Promise<object>} 调用受限内部投影，只输出汇总。复用授权、类型、字节与行数校验。
+ */
+async function report(auth, input) {
+  const columns = projection(input);
+  const data = await analyze(auth, { className: input.className, columns, filters: input.filters }, { report: input });
+  return calculate(input, data);
+}
+module.exports = { analyze, report, boundedRows };

@@ -635,6 +635,9 @@ async function verifyDynamicQuery(admin, other, page) {
       await dialog.waitFor({ state: "hidden" });
       console.log("PASS 真实授权十条样本，长文本末尾搜索、三项相似写法、零宽字符码位、缺数行、离群值与原行下钻");
     }
+    if (process.env.ADMIN_TEST_REPORTS === "1") {
+      await require("./report-browser").capacity({ className, company, admin, other, api, page });
+    }
     console.log("PASS 真实 500 条完整核对与 501 条、超过 1 MiB 拒绝截断");
   }
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
@@ -1751,6 +1754,7 @@ async function main() {
     const className = "PublishRegression";
     assert.equal((await api(admin, "/api/schema", { method: "POST", body: { className, fields: [
       { name: "name", type: "String" }, { name: "at", type: "Date" }, { name: "active", type: "Boolean" }, { name: "amount", type: "Number" },
+      ...(process.env.ADMIN_TEST_REPORTS === "1" ? [{ name: "basis", type: "Number" }] : []),
     ] } })).status, 201);
     const row = await api(admin, `/api/data/${className}`, { method: "POST", body: { attributes: {
       name: "持久化测试", at: { __type: "Date", iso: "2026-11-01T12:00:00.000Z" }, active: false,

@@ -46,7 +46,7 @@ const { boards } = require("../../services/boards.service");
 const { review } = require("../../services/review.service");
 const { setup } = require("../../services/setup.service");
 const { intake } = require("../../services/intake.service");
-const { analyze } = require("../../services/analysis.service");
+const { analyze, report } = require("../../services/analysis.service");
 const { getReadiness } = require("../../services/readiness.service");
 const {
   serialize,
@@ -420,6 +420,19 @@ router.post("/intake", csrfGuard, rateLimit({
  */
 router.post("/data/analysis/snapshot", csrfGuard, asyncHandler(async (req, res) => {
   res.set("Cache-Control", "no-store").json({ data: await analyze(req.auth, req.body), requestId: req.requestId });
+}));
+
+/**
+ * @param {import("express").Request} req 通过认证与 CSRF 的业务分析命令，按账号限制频率。
+ * @param {import("express").Response} res 禁止缓存。
+ * @returns {Promise<void>} 仅输出汇总，不写入业务表。超限 422 或 429。
+ */
+router.post("/data/analysis/report", csrfGuard, rateLimit({
+  windowMs: 60000, limit: 24, standardHeaders: "draft-8", legacyHeaders: false,
+  keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`,
+  message: { error: { code: "REPORT_LIMIT", message: "试算过于频繁，请稍后重试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await report(req.auth, req.body), requestId: req.requestId });
 }));
 
 /**
