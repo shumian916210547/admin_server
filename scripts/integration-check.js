@@ -1921,14 +1921,14 @@ async function verifyDesk(admin, other, page) {
   assert.equal(snapshot.data.tracking, false);
   assert(snapshot.data.pages.length >= 6);
   const pageId = snapshot.data.pages[0];
-  const base = { method: "POST", body: { revision: 0, action: "pin", page: pageId } };
+  const base = { method: "POST", body: { revision: snapshot.data.revision, action: "pin", page: pageId } };
   assert.equal((await api({}, url)).status, 401);
   assert.equal((await api(admin, url, { ...base, csrf: false })).status, 403);
-  assert.equal((await api(other, url, base)).status, 403);
+  assert.equal((await api(other, url, { ...base, body: { ...base.body, revision: (await api(other, url)).data.revision } })).status, 403);
   assert.equal((await api(admin, url, { method: "POST", body: { ...base.body, action: "visit" } })).status, 403);
   assert.equal((await api(admin, url, { method: "POST", body: { ...base.body, page: "https://example.invalid" } })).status, 403);
   const task = { title: "核对", priority: "high", due: "2026-02-31", page: null };
-  assert.equal((await api(admin, url, { method: "POST", body: { revision: 0, action: "add", task } })).status, 400);
+  assert.equal((await api(admin, url, { method: "POST", body: { revision: snapshot.data.revision, action: "add", task } })).status, 400);
   await page.keyboard.press("Control+k");
   const finder = page.getByRole("dialog", { name: "搜索菜单" });
   const input = finder.getByPlaceholder("输入菜单、模块或路径");
@@ -2188,6 +2188,18 @@ async function main() {
       console.log(cameraResult.split(/\r?\n/).filter((line) => /^(PASS |摄像头回归通过)/.test(line)).join("\n"));
     }
 
+    if (process.env.ADMIN_TEST_FINDER === "1") {
+      const tenant = await new Parse.Query("Company").get(session.data.company.objectId, master);
+      const group = await new Parse.Query("Module").equalTo("company", tenant).equalTo("path", "system").first(master);
+      assert(group);
+      const probes = Array.from({ length: 54 }, (_, i) => new Parse.Object("Route").set({
+        name: "环检站点" + String(i + 1).padStart(2, "0"), path: "site-" + (i + 1), rank: 500 + i,
+        menu: true, pageComponent: "/system/online-member/index", targetClass: "_User", company: tenant,
+      }));
+      await Parse.Object.saveAll(probes, master);
+      await group.save({ routes: [...group.get("routes"), ...probes] }, master);
+      console.log("RUN 向隔离企业增加 54 个合成授权菜单，不改变其他企业或普通岗位");
+    }
     await startBrowser();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", serviceWorkers: "block" });
     const errors = [];
@@ -2213,6 +2225,7 @@ async function main() {
     const healthCard = page.getByRole("region", { name: "系统健康" });
     await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
     await bytes("home");
+    if (process.env.ADMIN_TEST_FINDER === "1") await require("./finder-browser")({ page, admin, other, api });
     if (process.env.ADMIN_TEST_DESK === "1") await verifyDesk(admin, other, page);
     const ready = await api({}, "/api/readiness");
     assert.equal(ready.status, 200);
