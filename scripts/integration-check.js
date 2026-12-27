@@ -757,6 +757,38 @@ async function main() {
     await listen(http.createServer(require("../app-factory").createPublicApp()), publicPort);
     console.log("PASS 独立 PostgreSQL/Parse/BFF 启动与首次初始化，现有环境未改动");
 
+    /**
+     * 在隔离端口启动配套构建和真实 Chromium，无参数。代理不替换业务响应。
+     * @returns {Promise<void>} 写入本次浏览器句柄。启动异常继续抛出，由外层 finally 统一关闭。
+     */
+    async function startBrowser() {
+      const frontend = express();
+      // 转发原始请求流；保持 SPA 与 BFF 同源，不替换任何业务响应。
+      frontend.use("/api", (req, res) => {
+        const upstream = http.request({ hostname: "127.0.0.1", port: publicPort, path: req.originalUrl, method: req.method, headers: req.headers }, (response) => {
+          res.writeHead(response.statusCode, response.headers); response.pipe(res);
+        });
+        upstream.on("error", () => { res.status(502).end(); });
+        req.pipe(upstream);
+      });
+      frontend.use(express.static(dist));
+      frontend.use((req, res) => res.sendFile(path.join(dist, "index.html")));
+      await listen(http.createServer(frontend), frontendPort);
+      const { chromium } = require("playwright");
+      // 允许使用已安装的 Chromium；未指定时保留 Playwright 默认浏览器及 Windows Edge 行为。
+      const browserExecutable = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
+      browser = await chromium.launch({ headless: true, ...(browserExecutable
+        ? { executablePath: browserExecutable }
+        : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
+    }
+
+    // 首次使用场景独立运行，避免带入常规回归创建的业务类、路由和权限。
+    if (process.env.ADMIN_TEST_FIRST_USE === "1") {
+      await startBrowser();
+      await require("./first-use")(browser);
+      return;
+    }
+
     const admin = await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
     const session = await api(admin, "/api/auth/session");
     assert.equal(session.status, 200);
@@ -830,24 +862,7 @@ async function main() {
       console.log(cameraResult.split(/\r?\n/).filter((line) => /^(PASS |摄像头回归通过)/.test(line)).join("\n"));
     }
 
-    const frontend = express();
-    // 转发原始请求流；保持 SPA 与 BFF 同源，不替换任何业务响应。
-    frontend.use("/api", (req, res) => {
-      const upstream = http.request({ hostname: "127.0.0.1", port: publicPort, path: req.originalUrl, method: req.method, headers: req.headers }, (response) => {
-        res.writeHead(response.statusCode, response.headers); response.pipe(res);
-      });
-      upstream.on("error", () => { res.status(502).end(); });
-      req.pipe(upstream);
-    });
-    frontend.use(express.static(dist));
-    frontend.use((req, res) => res.sendFile(path.join(dist, "index.html")));
-    await listen(http.createServer(frontend), frontendPort);
-    const { chromium } = require("playwright");
-    // 允许使用已安装的 Chromium；未指定时保留 Playwright 默认浏览器及 Windows Edge 行为。
-    const browserExecutable = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
-    browser = await chromium.launch({ headless: true, ...(browserExecutable
-      ? { executablePath: browserExecutable }
-      : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
+    await startBrowser();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", serviceWorkers: "block" });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
