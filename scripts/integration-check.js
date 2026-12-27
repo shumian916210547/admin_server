@@ -1993,6 +1993,10 @@ async function verifyDesk(admin, other, page) {
   assert.equal(end.tracking, false);
   assert.deepEqual(end.recent, []);
   assert.deepEqual(end.tasks, []);
+  if (process.env.ADMIN_TEST_TASK_REVIEW === "1") {
+    await require("./task-review-browser")({ admin, other, api, page, desk, url });
+    end.revision = (await api(admin, url)).data.revision;
+  }
   if (process.env.ADMIN_TEST_LOAD === "1") {
     await require("./load-check")({ admin, other, api, page, desk, url, pageId });
     end.revision = (await api(admin, url)).data.revision;
