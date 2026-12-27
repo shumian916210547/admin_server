@@ -1,6 +1,6 @@
 # 系统使用文档
 
-[API 1.11.0 与 Web 0.12.0 的兼容矩阵、从旧工作区直升、备份和回退](UPGRADE_2026_12.md)
+[API 1.12.0 与 Web 0.13.0 的兼容矩阵、从旧工作区直升、备份和回退](UPGRADE_2026_12.md)
 
 > 本文档以当前代码实际启用的架构为准：Vue 管理端通过 `/api` 调用 Express BFF，BFF 在服务端访问 Parse Server 和 PostgreSQL。历史 `controller/`、`routes/admin/`、`routes/cmn/` 等代码未由当前 `app-factory.js` 挂载，不能作为新接入依据。
 

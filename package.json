@@ -1,6 +1,6 @@
 {
   "name": "admin_server",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Secure Node.js Express BFF for schema-driven multi-tenant admin APIs with RBAC, organization scopes, Parse Server and PostgreSQL.",
   "private": true,
   "main": "app.js",
