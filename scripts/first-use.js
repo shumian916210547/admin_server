@@ -1220,6 +1220,9 @@ module.exports = async function firstUse(browser) {
       }
       await click(button("清空实测清单", panel));
       assert.equal(await panel.getByLabel("实测清单").inputValue(), "");
+      if (process.env.ADMIN_TEST_COVERAGE === "1") {
+        await require("./coverage-browser")({ page, panel, button, click, fill, width });
+      }
       page.off("request", observe);
       assert.equal(transmitted, false);
       await click(button("重新读取", panel));
