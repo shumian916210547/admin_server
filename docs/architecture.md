@@ -297,3 +297,9 @@ POST /api/export-presets 经过认证、CSRF、限流和 businessFields。按当
 ### 物理目录并发与失效
 
 同一进程内共享一次未完成的 Parse.Schema.all。任一结构修改清除目录及在途引用。旧读取成功返回时若已失效，则跟随新请求，不覆盖新组织字段配置；失败传播并释放引用。各请求仍分别校验授权和租户，缓存没有跨实例通知、写事务或跨请求用户态。确定性传输替身用于制造旧请求返回晚于新请求的次序，集成端另验真实 Schema、组织与租户。
+
+### 本人容量试排
+
+复用登录会话限定的 /api/account/desk，按企业和本人查询，响应 no-store。POST 需要 CSRF 与当前 revision。effort 只改可见事项的 estimate 与 spent，calendar 替换周模板和例外。previewLoad 按最新授权菜单过滤后仅读，scheduleLoad 重算并比对完整结果，通过原有条件更新一次保存。缺少事项 404，输入无效 400，旧版本或建议失配 409。与清单和排期共用每人每企业每分钟 45 次。按 60 项、31 天、最多 20 个候选设界，不引入定时任务或新表。
+
+使用隔离环境运行 ADMIN_TEST_DESK=1 ADMIN_TEST_LOAD=1 ADMIN_TEST_VIEWS=1 npm run test:integration，验证休息日、未知负荷、零实耗、旧授权和篡改后的建议。

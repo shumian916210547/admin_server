@@ -1532,6 +1532,15 @@ async function verifyViews(admin, other, page, company, route) {
     const restricted = await api(reader, "/api/account/desk");
     assert.deepEqual(restricted.data.tasks, []);
     assert.deepEqual(restricted.data.pages, []);
+    if (process.env.ADMIN_TEST_LOAD === "1") {
+      assert(taskId);
+      for (const action of ["effort","previewLoad","scheduleLoad"]) {
+        assert.equal((await api(reader, "/api/account/desk", { method: "POST", body: {
+          action, id: taskId, selected: [taskId], start: "2026-12-28", count: 3, estimate: 1, spent: null, revision: restricted.data.revision,
+        } })).status, 404);
+      }
+      console.log("PASS 旧会话撤权后不可修改工时、查看旧事项试排或提交日期");
+    }
     if (process.env.ADMIN_TEST_CHECKLISTS === "1") {
       const list = await api(reader, "/api/account/desk", { method: "POST", body: { action: "checklists" } });
       assert(listId);
@@ -1808,6 +1817,10 @@ async function verifyDesk(admin, other, page) {
   assert.equal(end.tracking, false);
   assert.deepEqual(end.recent, []);
   assert.deepEqual(end.tasks, []);
+  if (process.env.ADMIN_TEST_LOAD === "1") {
+    await require("./load-check")({ admin, other, api, page, desk, url, pageId });
+    end.revision = (await api(admin, url)).data.revision;
+  }
   if (process.env.ADMIN_TEST_PLANNING === "1") {
     await require("./planning-check")({ admin, other, api, page, desk, url, end, pageId });
   }

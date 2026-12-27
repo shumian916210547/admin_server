@@ -138,3 +138,30 @@ const timeline = { rows: [[-1, 0], [0, 1], [1, 1], [2, 3]].map(([x, y]) => [offs
 assert.deepEqual(calculate({ ...interval, mode: "load" }, timeline).total.outputs, [1, 2, 2, 1]);
 assert.deepEqual(calculate({ ...pair, mode: "cycle" }, timeline).total.outputs, [0.75, 1, 1, 1]);
 console.log("PASS UTC 闰日账龄与到期计划、等长窗口和无基数、逆序周期与同日排程，拒绝多余参数");
+
+{
+  const { settings, preview, changeLoad } = require("../services/desk-load");
+  const valid = value => typeof value === "string" && value.length === 10 && value.startsWith("2026-");
+  const tasks = [
+    { id: "a", title: "盘点", due: "", estimate: 20 },
+    { id: "b", title: "包装", due: "", estimate: 30, priority: "high" },
+    { id: "c", title: "包装", due: "2026-12-29", estimate: 30, done: true },
+    { id: "d", title: "安排", due: "2026-12-30", estimate: 75 },
+  ];
+  const calendar = settings({ week: [40,40,60,0,0,0,0], overrides: [] }, valid);
+  const command = { action: "scheduleLoad", start: "2026-12-28", count: 3, selected: ["a","b"] };
+  const proposal = preview(tasks, calendar, command, valid);
+  assert.deepEqual(proposal.moves, [{ id: "b", due: "2026-12-28" }, { id: "a", due: "2026-12-29" }]);
+  assert.equal(proposal.days[2].used - proposal.days[2].limit, 15);
+  assert.equal(tasks[0].due, "");
+  tasks[1].estimate = 41;
+  assert.throws(() => changeLoad({ calendar }, tasks, { ...command, proposal }, valid), { status: 409 });
+  assert.deepEqual(preview(tasks,calendar,command,valid).left, ["b"]);
+  tasks[1].estimate = 35;
+  tasks[0].priority = "high";
+  assert.deepEqual(preview(tasks,calendar,command,valid).left, ["b"]);
+  changeLoad({},tasks,{ action: "effort", id: "a", estimate: null, spent: 0 }, valid);
+  assert.equal(tasks[0].spent, 0);
+  assert(!Object.hasOwn(tasks[0], "estimate"));
+  console.log("PASS 试排重要优先、撞期跳过、已完成不占用、超支保留、计划再验、清空估时与实耗零");
+}
