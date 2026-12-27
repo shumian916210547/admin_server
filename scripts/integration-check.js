@@ -927,7 +927,30 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(admin, "diagnose", { ...member, memberId: foreign })).status, 404);
     assert.equal((await send(reader, "diagnose", member)).status, 403);
     assert.equal((await send(admin, "diagnose", { ...member, revision: 0 })).status, 400);
-    const checked = (await send(admin, "diagnose", member)).data.result;
+    const group = { revision: 1, memberIds: [account.id] };
+    assert.equal((await send(reader, "cohort", group)).status, 403);
+    assert.equal((await send(admin, "cohort", group, false)).status, 403);
+    assert.equal((await send(admin, "cohort", { ...group, revision: 0 })).status, 400);
+    for (const memberIds of [[], [account.id, account.id], [".."], Array.from({ length: 9 }, (_, i) => "test" + i)]) {
+      assert.equal((await send(admin, "cohort", { ...group, memberIds })).status, 400);
+    }
+    const mixed = await send(admin, "cohort", { ...group, memberIds: [account.id, foreign] });
+    assert.equal(mixed.status, 404);
+    assert.equal(mixed.data, undefined);
+    const find = Parse.Query.prototype.find;
+    let reads = 0, checked;
+    /** @param {...unknown} args 临时集群的 Parse 查询选项。 @returns {Promise<Array>} 原样查询，仅读取权限投影请求次数。 */
+    Parse.Query.prototype.find = function (...args) {
+      if (this.className === "AllotPermission") reads++;
+      return find.apply(this, args);
+    };
+    try { checked = (await send(admin, "diagnose", member)).data.result; }
+    finally { Parse.Query.prototype.find = find; }
+    assert.equal(reads, 1);
+    const cohort = await send(admin, "cohort", group);
+    assert.deepEqual(cohort.data.checks, [checked]);
+    assert(!JSON.stringify(cohort.data).includes(account.id));
+    console.log("PASS 交接只读权限、跨企整批拒绝、重复和容量防护，四动作实际查询 AllotPermission 一次");
     assert.deepEqual(checked, { listed: true, ready: true, areas: null, actions: { query: true, insert: false, edit: false, remove: false } });
     await account.save({ frozenUntil: new Date(Date.now() + 60000) }, master);
     assert.equal((await send(admin, "diagnose", member)).data.result.blocked, "成员处于冻结期");

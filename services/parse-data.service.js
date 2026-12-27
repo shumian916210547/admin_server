@@ -449,6 +449,16 @@ async function authorizeAction(auth, className, action) {
     throw forbidden();
   }
 
+  const granted = await readRolePermissions(auth, className);
+  if (!granted.has(`permission:${action}`)) throw forbidden();
+}
+
+/**
+ * @param {object} auth 已按企业验证的普通成员上下文。 @param {string} className 通过调用方白名单的业务目标。
+ * @returns {Promise<Set<string>>} 一次读取当前岗位在本表的有效按钮。与 authorizeAction 共用解析，不授予管理员或平台特例。
+ * @throws {import("../lib/http-error").HttpError} 未分配页面或岗位时拒绝。无写操作，不跨请求保留权限。
+ */
+async function readRolePermissions(auth, className) {
   const routeQuery = new Parse.Query("Route");
   routeQuery.equalTo("targetClass", className);
   routeQuery.equalTo("company", pointer("Company", auth.companyId));
@@ -468,19 +478,19 @@ async function authorizeAction(auth, className, action) {
   permissionQuery.containedIn("routes", [pointer("Route", route.id)]);
   permissionQuery.limit(1_000);
   const permissions = await permissionQuery.find(master);
-  const requiredPermission = `permission:${action}`;
   const managedPermissions = permissions.filter((permission) => permission.get("positionManaged") === true);
   const effectivePermissions = managedPermissions.length ? managedPermissions : permissions;
-  const allowed = effectivePermissions.some((permission) => {
+  const granted = new Set();
+  for (const permission of effectivePermissions) {
     const routePermissions = permission.get("routePermissions");
     const pagePermissions = Array.isArray(routePermissions?.[route.id])
       ? routePermissions[route.id]
       : permission.get("permissions") || [];
-    return Array.isArray(pagePermissions) && pagePermissions.includes(requiredPermission);
-  });
-  if (!allowed) {
-    throw forbidden();
+    if (Array.isArray(pagePermissions)) {
+      for (const item of pagePermissions) if (typeof item === "string") granted.add(item);
+    }
   }
+  return granted;
 }
 
 /**
@@ -1236,6 +1246,7 @@ module.exports = {
   clearSchemaCache,
   assertUserInTenant,
   authorizeAction,
+  readRolePermissions,
   applyOrganizationWriteScope,
   isOrganizationScopedClass,
   sanitizeAttributes,

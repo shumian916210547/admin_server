@@ -21,7 +21,7 @@ module.exports = async function firstUse(browser) {
   let start = performance.now();
   const total = start;
   const errors = [];
-  console.log("RUN 仅通过管理界面建立物料台账，宽度", width);
+  console.log("RUN 仅通过管理界面建立业务表，宽度", width);
   let page;
   let second;
   /** @param {string} label 已完成阶段名。 @returns {void} 仅输出操作计数和本次自动化耗时，重置阶段计数。 */
@@ -129,6 +129,15 @@ module.exports = async function firstUse(browser) {
     await fill(dialog().getByPlaceholder("例如：华北区域公司"), "物料中心");
     await submit("保存");
     measure("建立组织");
+    if (process.env.ADMIN_TEST_TICKET) {
+      await require("./ticket-browser")({ page, dialog, width, click, fill, button, submit, press, measure, pick, field, navigate, origin, password,
+        /** @param {string} id 仅限本夹具。 @returns {Promise<object>} 全新上下文走正常登录，不共享会话。 */
+        async signIn(id) { await login(id, password); return page; },
+      });
+      assert.deepEqual(errors, []);
+      console.log("PASS", width, Math.round(performance.now() - total));
+      return;
+    }
     await navigate("/system/table");
     await click(button("新建"));
     if (process.env.ADMIN_TEST_COMPOSER === "1") {
