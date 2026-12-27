@@ -303,3 +303,9 @@ POST /api/export-presets 经过认证、CSRF、限流和 businessFields。按当
 复用登录会话限定的 /api/account/desk，按企业和本人查询，响应 no-store。POST 需要 CSRF 与当前 revision。effort 只改可见事项的 estimate 与 spent，calendar 替换周模板和例外。previewLoad 按最新授权菜单过滤后仅读，scheduleLoad 重算并比对完整结果，通过原有条件更新一次保存。缺少事项 404，输入无效 400，旧版本或建议失配 409。与清单和排期共用每人每企业每分钟 45 次。按 60 项、31 天、最多 20 个候选设界，不引入定时任务或新表。
 
 使用隔离环境运行 ADMIN_TEST_DESK=1 ADMIN_TEST_LOAD=1 ADMIN_TEST_VIEWS=1 npm run test:integration，验证休息日、未知负荷、零实耗、旧授权和篡改后的建议。
+
+### 组合查重与关联规则
+
+businessRules 由 options 返回。复用已授权列、类型、工作区版本和既有移交格式。组合字段的值经过转换后按有序二元组区分，保留零与否。批量同一组合只探测一次，最多 20 次，每次用两个相等条件限定并只取一条版本，不统计总量。修改草稿最多查两条以排除原行。提交时再次执行预检，无数据库唯一性担保。月末按 UTC，格式模板逐位匹配，不运行用户表达式。缺列不读取继承属性。
+
+验证命令在隔离的集群使用 ADMIN_TEST_INTAKE=1 ADMIN_TEST_BUSINESS_RULES=1 ADMIN_TEST_VIEWS=1 npm run test:integration。旧规则历史验证单独在新集群配 ADMIN_TEST_INTAKE=1 ADMIN_TEST_POLICY=1 ADMIN_TEST_VIEWS=1，保留请求限额。另配 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 和宽度 390 或 1440 验证界面。
