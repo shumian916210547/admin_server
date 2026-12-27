@@ -72,7 +72,15 @@ module.exports = async function checkEntry(browser, password, width) {
       const target = variant === "allowed" ? route : variant === "blocked" ? "/404" : "/home";
       await page.waitForURL(origin + target);
       if (variant === "allowed") {
-        await page.locator(".common-table__data").first().waitFor();
+        // 卡片偏好保存在服务端。深链接重登须恢复原来的两条只读记录。
+        if (process.env.ADMIN_TEST_CARDS === "1") {
+          const cards = page.getByRole("region", { name: "业务卡片" });
+          await cards.getByText("仅整理本页 2 行 · 1 组").waitFor();
+          assert.equal(await cards.locator("article").count(), 2);
+          assert.equal(await cards.getByRole("button", { name: /修改|删除/ }).count(), 0);
+          assert.equal(await cards.getByText("更新日期", { exact: true }).count(), 0);
+          console.log("PASS 深链接恢复默认业务卡片的两条只读记录与隐藏列", width);
+        } else await page.locator(".common-table__data").first().waitFor();
         await page.evaluate(() => document.activeElement.blur());
         await page.keyboard.press("Tab");
         assert.equal(await page.evaluate(() => document.activeElement?.innerText), "跳到主要内容");
@@ -81,6 +89,7 @@ module.exports = async function checkEntry(browser, password, width) {
       }
       if (variant === "blocked") {
         assert.equal(await page.locator(".common-table__data").count(), 0);
+        assert.equal(await page.getByRole("region", { name: "业务卡片" }).count(), 0);
         assert.equal((await page.request.get(origin + "/api/account/views/MaterialLedger")).status(), 403);
       }
       assert.equal(await controls(), 1);
