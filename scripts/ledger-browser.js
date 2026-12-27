@@ -47,13 +47,26 @@ module.exports = async function testLedger({ className, company, admin, other, a
     await details.getByText("本组匹配 3 / 3 行").waitFor();
     await page.keyboard.press("Escape");
     await details.waitFor({state:"hidden"});
+    const region = panel.getByRole("region",{name:"核对结果",exact:true});
+    if (width === 390 && process.env.ADMIN_TEST_MARKS === "1") {
+      const offset = await region.evaluate(box => { box.scrollLeft = box.scrollWidth; return box.scrollLeft; });
+      assert(offset > 0);
+    }
     await method.selectOption("breaches");
     await panel.getByLabel("余额警戒线").fill("2");
     await rows.last().getByText("截至末日未恢复").waitFor();
+    if (width === 390 && process.env.ADMIN_TEST_MARKS === "1") {
+      assert.equal(await region.evaluate(box => box.scrollLeft),0);
+      console.log("PASS 390 从空档表尾切换到低余额，自动回到新结果第一列");
+    }
     assert.deepEqual((await rows.first().locator("td").allTextContents()).slice(0,6),["2026-12-30","2027-01-01","3","-2","4","2027-01-02"]);
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth+2));
     if (process.env.ADMIN_TEST_SCREENSHOTS) await panel.screenshot({path:path.join(process.env.ADMIN_TEST_SCREENSHOTS,"balance-"+width+".png")});
+    if (process.env.ADMIN_TEST_MARKS === "1") {
+      await require("./marks-browser")({page,panel,rows,width});
+    }
     await method.selectOption("closing");
+    if (process.env.ADMIN_TEST_MARKS === "1") assert.equal(await panel.getByLabel("按核对标记筛选").count(),0);
     await panel.getByLabel("实结数").fill("-6.1");
     await rows.getByText("短少").waitFor();
     await rows.getByText("-0.1",{exact:true}).waitFor();
