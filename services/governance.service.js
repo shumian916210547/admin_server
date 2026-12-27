@@ -26,11 +26,21 @@ function buildReport({ modules, routes, schemas, roles, grants, orgs, members, d
     .map((org) => [org.id, { name: label(org.name), members: 0, scopes: 0 }]));
   const roleIds = new Set(roles.map((role) => role.id));
   const adminsByRole = new Set(roles.filter((role) => role.systemKey === "system.administrator").map((role) => role.id));
-  const people = members.filter((member) => member.isDelete !== true && !admins.has(member.id) && !adminsByRole.has(id(member.role)));
+  const checkedAt = new Date();
+  const ordinary = members.filter((member) => member.isDelete !== true && !admins.has(member.id) && !adminsByRole.has(id(member.role)));
+  const people = ordinary.filter((member) => !(new Date(member.frozenUntil).getTime() > checkedAt.getTime()));
   const counts = new Map();
   const pagesByClass = new Map();
   const pageById = new Map(endpoints.map((page) => [page.id, page]));
   const grantMap = new Map();
+  const grantedPages = new Map();
+  // 编号只在本次快照内有效。同名岗位和页面独立计算，不把后台标识、成员名单或任意链接发给浏览器。
+  const pageNumbers = new Map(endpoints.map((page, index) => [page.id, index]));
+  const continuity = {
+    frozen: ordinary.length - people.length,
+    roles: [],
+    pages: endpoints.map((page) => ({ name: label(page.name), menu: menuIds.has(page.id) && page.menu === true })),
+  };
 
   /**
    * @param {string} kind 问题类型。 @param {string} area 受控管理入口。
@@ -80,8 +90,9 @@ function buildReport({ modules, routes, schemas, roles, grants, orgs, members, d
     if (!physical || physical.company?.type !== "Pointer" || physical.company.targetClass !== "Company") {
       add("storage", "table", name, "真实表或企业归属字段缺失，请备份并核对结构", "block");
     } else {
-      const mismatched = fields.filter(([key, field]) => field?.type !== physical[key]?.type || !physical[key]);
-      if (mismatched.length) add("drift", "table", name, `${mismatched.length} 个配置字段缺失或类型不一致，先核对结构`, "block");
+      const mismatched = fields.filter(([key, field]) => field?.type !== physical[key]?.type || !physical[key] ||
+        (["Pointer", "Relation"].includes(field?.type) && field.targetClass !== physical[key].targetClass));
+      if (mismatched.length) add("drift", "table", name, `${mismatched.length} 个配置字段缺失、类型或关联目标不一致，先核对结构`, "block");
       if (physical.organization?.targetClass === "Organization" && schema.fields?.organization?.targetClass !== "Organization") {
         add("orgField", "table", name, "真实表开启组织隔离但缺少所属组织控件配置", "block");
       }
@@ -101,6 +112,8 @@ function buildReport({ modules, routes, schemas, roles, grants, orgs, members, d
     for (const key of ids(record.routes)) {
       if (!pageById.has(key)) continue;
       if (++links > 10000) throw new HttpError(422, "GOVERNANCE_LINKS", "授权关联过多，请分项检查");
+      if (!grantedPages.has(role)) grantedPages.set(role, new Set());
+      grantedPages.get(role).add(key);
       const pair = role + "/" + key;
       if (!grantMap.has(pair)) grantMap.set(pair, []);
       grantMap.get(pair).push(record);
@@ -110,9 +123,15 @@ function buildReport({ modules, routes, schemas, roles, grants, orgs, members, d
   for (const role of positions) {
     const memberCount = counts.get(role.id) || 0;
     if (!memberCount) add("unused", "position", role.name, "尚无启用成员使用此岗位");
+    const roleNo = continuity.roles.length;
+    continuity.roles.push({ name: label(role.name), members: memberCount });
     const selected = new Set(ids(role.module));
     if (!selected.size) add("emptyRole", "position", role.name, "未分配任何页面，请核对岗位");
-    for (const page of endpoints) {
+    // 只展开真实勾选或有历史授权的关联，保持旧页面顺序并去重。
+    const related = new Set([...selected, ...(grantedPages.get(role.id) || [])]);
+    const indexes = [...related].filter((key) => pageNumbers.has(key)).map((key) => pageNumbers.get(key));
+    for (const pageNo of indexes.sort((a, b) => a - b)) {
+      const page = endpoints[pageNo];
       const records = grantMap.get(role.id + "/" + page.id) || [];
       if (!records.length && !selected.has(page.id)) continue;
       if (matrix.length >= 2000) throw new HttpError(422, "GOVERNANCE_MATRIX", "岗位与页面组合过多，请分项检查");
@@ -130,14 +149,14 @@ function buildReport({ modules, routes, schemas, roles, grants, orgs, members, d
       if (!listed && actions.size) add("orphanGrant", "position", role.name, `“${label(page.name)}”存在未关联菜单的授权，请检查历史记录`);
       const write = ["insert", "edit", "remove"].filter((code) => actions.has("permission:" + code));
       if (write.length && !query) add("writeOnly", "position", role.name, `“${label(page.name)}”有写操作但无查询授权`, "block");
-      matrix.push({ role: label(role.name), page: label(page.name), members: memberCount, listed, query, write, managed: role.positionManaged === true });
+      matrix.push({ roleNo, pageNo, role: label(role.name), page: label(page.name), members: memberCount, listed, query, write, managed: role.positionManaged === true });
     }
   }
   for (const page of endpoints) {
     if (!assigned.has(page.id)) add("unassigned", "position", page.name, "尚无普通岗位同时拥有页面和查看权限");
   }
   return {
-    checkedAt: new Date().toISOString(), issues, matrix, organizations: [...organizationMatrix.values()],
+    checkedAt: checkedAt.toISOString(), continuity, issues, matrix, organizations: [...organizationMatrix.values()],
     coverage: { organizations: orgIds.size, tables: schemas.length, pages: endpoints.length,
       positions: positions.length, members: people.length, assigned: assigned.size, missingRole, missingOrg, missingScope },
   };
