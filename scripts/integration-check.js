@@ -529,6 +529,45 @@ async function verifyDynamicQuery(admin, other, page) {
         console.log("PASS 指标旧类型失效隐藏定义、按原标识修复，旧项无法单独取数");
       } finally { Object.assign(Parse.Query.prototype, original); }
     }
+    if (process.env.ADMIN_TEST_DIAGNOSIS === "1") {
+      const names = ["QX Supplier", "QX Supplier", "QX SUPPLIER", "QX 隐\u200b形", "QX " + "长".repeat(175) + "核对尾部",
+        "QX 甲", "QX 乙", "QX 丙", "QX 丁", "QX 缺数"];
+      const seeds = names.map((name, index) => new Parse.Object(className).set({ company, name,
+        ...(index === 9 ? {} : { amount: index === 8 ? 100 : index }) }));
+      await Parse.Object.saveAll(seeds, master);
+      await page.reload();
+      await name.fill("QX");
+      await search.click();
+      await page.getByText(/共\s*10\s*条/).first().waitFor();
+      await page.getByRole("button", { name: "数据核对", exact: true }).click();
+      await dialog.getByText(/本次查询共 10 条/).waitFor();
+      await dialog.getByRole("button", { name: "记录对比", exact: true }).click();
+      await dialog.getByLabel("搜索行号或内容").fill("核对尾部");
+      await dialog.locator(".check__pick").getByText(/核对尾部/).waitFor();
+      assert.equal(await dialog.locator(".check__pick .el-checkbox").count(), 1);
+      await dialog.getByRole("button", { name: "专项诊断", exact: true }).click();
+      const mode = dialog.getByLabel("专项检查方式");
+      await mode.selectOption("variants");
+      const group = dialog.locator("tbody tr").filter({ hasText: "qx supplier" });
+      await group.getByRole("button", { name: "查看 3 行" }).waitFor();
+      await mode.selectOption("invisible");
+      await dialog.getByText("U+200B", { exact: true }).waitFor();
+      await mode.selectOption("missing");
+      await dialog.locator("tbody").getByText("金额", { exact: true }).waitFor();
+      assert.equal(await dialog.locator("tbody tr").count(), 1);
+      await mode.selectOption("outliers");
+      await dialog.locator("tbody").getByText("100", { exact: true }).waitFor();
+      await dialog.getByText("偏高", { exact: true }).waitFor();
+      assert.equal(await dialog.locator("tbody tr").count(), 1);
+      await dialog.getByRole("button", { name: "查看 1 行" }).click();
+      const detail = page.getByRole("dialog", { name: "来源明细" });
+      await detail.getByText("QX 丁", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await detail.waitFor({ state: "hidden" });
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      console.log("PASS 真实授权十条样本，长文本末尾搜索、三项相似写法、零宽字符码位、缺数行、离群值与原行下钻");
+    }
     console.log("PASS 真实 500 条完整核对与 501 条、超过 1 MiB 拒绝截断");
   }
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
