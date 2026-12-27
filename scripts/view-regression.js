@@ -176,3 +176,14 @@ console.log("PASS UTC 闰日账龄与到期计划、等长窗口和无基数、�
   }
   console.log("PASS 普通视图拒绝非保留名密码组件的筛选和展示，拒绝孤立代理字符");
 }
+
+const comparison = { rows:[[6,4],[2,4],[0,0],[null,2],[-1,2]] };
+for (const mode of ["fill","accuracy","gross"]) assert.deepEqual(projection({...pair,mode}),["x","y"]);
+assert.deepEqual(calculate({...pair,mode:"fill"},comparison).total,
+  {count:5,missing:1,invalid:2,samples:2,outputs:[1,8,6,75]});
+assert.deepEqual(calculate({...pair,mode:"gross"},comparison).total.outputs,[8,8,0,0,1]);
+assert.deepEqual(calculate({...pair,mode:"gross"},{ rows:[[0,3]] }).total.outputs,[0,3,-3,null,1]);
+assert.deepEqual(calculate({...pair,mode:"accuracy"},{ rows:[[0,3]] }).total.outputs,[3,3,3,null]);
+assert.deepEqual(calculate({...pair,mode:"accuracy"},{ rows:[[0.1,0.2],[0.1,0]] }).total.outputs,[0,0.2,0.1,100]);
+assert.deepEqual(calculate({...pair,mode:"fill",group:"status"},{ rows:[[8,2,false],[1,2,true]] }).groups.map(g => g.outputs.at(-1)),[100,50]);
+console.log("PASS 毛利零销售与亏损行、交付逐行封顶、预测偏差抵消但绝对误差保留，支持空缺与分组");

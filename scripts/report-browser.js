@@ -28,6 +28,9 @@ async function material({ page, width, click, fill, button, dialog, press }) {
   await click(button("复验并下载汇总", panel));
   const csv = await fs.readFile(await (await file).path(), "utf8");
   assert(csv.includes("待复核") && csv.includes("已复核") && !csv.includes("垫片") && csv.includes('"20"'));
+  if (process.env.ADMIN_TEST_RUNRATE === "1") {
+    await require("./report-groups-browser")({ panel, page, click, button, fill, width });
+  }
   await fill(panel.getByLabel("每包数量"), "0");
   assert.equal(await cells.count(), 0);
   await click(button("按当前查询试算", panel));
@@ -84,7 +87,9 @@ async function capacity({ className, company, admin, other, api, page }) {
   const panel = page.locator(".el-dialog:visible");
   const cells = panel.locator(".report__totals strong");
   for (const [mode, expected] of [["gap", ["1000","2000","2000","0"]], ["value", ["8000","32000"]],
-    ["ratio", ["8000","8000","100"]], ["weighted", ["8000","4"]]]) {
+    ["ratio", ["8000","8000","100"]],
+    ["gross",["8000","8000","0","0","1000"]],["fill",["1000","8000","6000","75"]],["accuracy",["0","4000","2","50"]],
+    ["weighted", ["8000","4"]]]) {
     await panel.getByLabel("试算方式").selectOption(mode);
     await panel.getByLabel("第一数值列").selectOption("amount");
     await panel.getByLabel("第二数值列").selectOption("basis");
@@ -92,6 +97,7 @@ async function capacity({ className, company, admin, other, api, page }) {
     await cells.first().waitFor();
     assert.deepEqual(await cells.allTextContents(), expected);
   }
+  console.log("PASS 两千行合计损益为零仍识别 1000 亏损行，整体达成率 100% 时订单满足率为 75%，预测净差零而 WAPE 为 50%");
   await rows[0].save({ basis: 5 }, master);
   await panel.getByRole("button", { name: "复验并下载汇总" }).click();
   await panel.getByText(/数据已变动/).waitFor();

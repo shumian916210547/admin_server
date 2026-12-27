@@ -14,7 +14,7 @@ function projection(input) {
   const dates = parameters(input || {});
   const shape = ["mode", "className", "key", "group", "filters", ...(single ? ["floor", "target", "pack"] : ["second", ...(dates || [])])];
   const columns = [key, ...(single ? [] : [second]), ...(group === null ? [] : [group])];
-  if ((!dates && !["supply", "gap", "value", "weighted", "ratio"].includes(mode)) ||
+  if ((!dates && !["supply", "gap", "value", "weighted", "ratio", "gross", "fill", "accuracy"].includes(mode)) ||
       Object.keys(input).some((name) => !shape.includes(name)) ||
       columns.some((name) => typeof name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(name)) ||
       new Set(columns).size !== columns.length) throw badRequest("请选择有效且不同的业务列");
@@ -53,6 +53,8 @@ function summarize(rule, rows) {
   for (const [a, b] of rows) {
     if (a == null || (!single && b == null)) { missing++; continue; }
     if ((mode === "weighted" || mode === "ratio") && b <= 0) { invalid++; continue; }
+    if ((mode === "gross" || mode === "accuracy") && (a < 0 || b < 0)) { invalid++; continue; }
+    if (mode === "fill" && (a < 0 || b <= 0)) { invalid++; continue; }
     const x = units(a);
     const y = single ? 0n : units(b);
     total += x;
@@ -65,6 +67,13 @@ function summarize(rule, rows) {
     } else if (mode === "gap") {
       if (x < y) { hits++; negative += y - x; }
       if (x > y) positive += x - y;
+    } else if (mode === "gross") {
+      if (x < y) hits++;
+    } else if (mode === "fill") {
+      if (x >= y) hits++;
+      positive += x < y ? x : y;
+    } else if (mode === "accuracy") {
+      positive += x > y ? x - y : y - x;
     } else if (mode === "value" || mode === "weighted") products += x * y;
   }
   const samples = rows.length - missing - invalid;
@@ -76,6 +85,9 @@ function summarize(rule, rows) {
   if (mode === "value") outputs = [result(total, 324), result(products, 648)];
   if (mode === "weighted") outputs = [result(other, 324), result(products, 324, other)];
   if (mode === "ratio") outputs = [result(total, 324), result(other, 324), result(total * 100n, 0, other)];
+  if (mode === "gross") outputs = [result(total,324),result(other,324),result(total-other,324),result((total-other)*100n,0,total),hits];
+  if (mode === "fill") outputs = [hits,result(other,324),result(positive,324),result(positive*100n,0,other)];
+  if (mode === "accuracy") outputs = [result(other-total,324),result(positive,324),result(positive,324,BigInt(samples)),result(positive*100n,0,total)];
   return { ...base, outputs };
 }
 
