@@ -6,6 +6,7 @@ const { HttpError, badRequest, forbidden, notFound } = require("../lib/http-erro
 const { pool, preferences, conflict } = require("./workspace-db.service");
 const { master, pointer, objectId, authorizeAction, businessFields } = require("./parse-data.service");
 const { validateView } = require("./table-views.service");
+const { condition, calculateCondition } = require("./condition-metrics");
 const { analyze } = require("./analysis.service");
 const { label, filters, metric, evaluate, evaluateCount } = require("./board-rules");
 
@@ -177,13 +178,16 @@ async function shared({ auth, name, fields }, data) {
  * @param {object} ctx 身份及表字段。 @param {object} item 已复验的指标定义。 @param {Map} queries 单个请求内的查询。
  * @returns {Promise<object>} 同一投影和条件在一次检查中复用快照，包括失败。计数不拉取业务行。保留其他统计的 500 行与字节限制。
  */
-async function readMetric({ auth, name, fields }, { view, definition }, queries) {
+async function readMetric({ auth, name, fields, monitoring }, { view, definition }, queries) {
   const countOnly = definition.kind === "count";
   const query = { className: name, columns: [definition.key], filters: filters(view, fields) };
-  const key = JSON.stringify([countOnly, definition.key, query.filters]);
+  // AND 条件及同一精确清单的顺序不改变含义，缓存仅活到本次已授权请求结束。
+  const normalized = query.filters.map((item) => JSON.stringify(item.operator === "containedIn"
+    ? { ...item, value: [...item.value].sort() } : item)).sort();
+  const key = JSON.stringify([countOnly, definition.key, normalized]);
   if (!queries.has(key)) queries.set(key, analyze(auth, query, { countOnly }));
   const value = await queries.get(key);
-  const result = countOnly ? evaluateCount(definition, value.count) : evaluate(definition, value.rows);
+  const result = monitoring ? calculateCondition(definition, value.rows, value.checkedAt) : countOnly ? evaluateCount(definition, value.count) : evaluate(definition, value.rows);
   return { ...result, at: value.checkedAt };
 }
 
@@ -193,7 +197,8 @@ async function readMetric({ auth, name, fields }, { view, definition }, queries)
  */
 async function monitors(ctx, data) {
   const { auth, name, fields } = ctx;
-  const scope = "metrics:" + name;
+  // 新种类必须分区，避免旧 API 将陌生统计误当作求和。
+  const scope = (ctx.monitoring ? "monitoring:" : "metrics:") + name;
   const saved = await preferences(auth, scope);
   const items = saved.content.items || [];
   const { action, id } = data;
@@ -207,7 +212,7 @@ async function monitors(ctx, data) {
       items.unshift(...items.splice(index, 1));
     } else {
       const item = snapshot(data.view, fields);
-      const definition = metric(data, fields, item.view);
+      const definition = (ctx.monitoring ? condition : metric)(data, fields, item.view);
       if (action === "preview") return { result: await readMetric(ctx, { ...item, definition }, new Map()) };
       const title = label(data.label);
       const amend = action === "amend";
@@ -223,7 +228,12 @@ async function monitors(ctx, data) {
   const single = action === "inspect" || action === "detail";
   for (const item of single ? [items[index]] : items) {
     const { id, label, definition, view } = item;
-    if (!current(item, fields)) {
+    let usable = current(item, fields);
+    if (ctx.monitoring && usable) {
+      try { condition(definition, fields, view); }
+      catch (error) { if (error.status !== 400) throw error; usable = false; }
+    }
+    if (!usable) {
       if (single) throw conflict();
       result.push({ id, label, stale: true });
       continue;
@@ -238,7 +248,7 @@ async function monitors(ctx, data) {
     }
     result.push(entry);
   }
-  return { revision: saved.revision, items: result, metricTools: true };
+  return { revision: saved.revision, items: result, metricTools: true, monitorTools: true };
 }
 
 /** @param {object} auth 登录上下文。 @param {object} body 操作体与 className。 @returns {Promise<object>} 每次检查当前查询权，工作区之外不写数据。 */
@@ -248,7 +258,11 @@ async function boards(auth, body) {
   if (action === "retire") return retire(ctx, body.ids);
   if (["catalog", "resolve"].includes(action)) return catalog(ctx, body);
   if (["shared", "publish", "withdraw", "replace"].includes(action)) return shared(ctx, body);
-  if (["add", "remove", "metrics", "measure", "preview", "amend", "inspect", "detail", "first"].includes(action)) return monitors(ctx, body);
+  const monitoring = typeof action === "string" && action.startsWith("monitor.");
+  const op = monitoring ? action.slice(8) : action;
+  if (["add", "remove", "metrics", "measure", "preview", "amend", "inspect", "detail", "first"].includes(op)) {
+    return monitors({ ...ctx, monitoring }, { ...body, action: op });
+  }
   throw badRequest("未知操作");
 }
 module.exports = { boards };

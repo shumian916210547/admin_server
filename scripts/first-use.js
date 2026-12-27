@@ -997,6 +997,7 @@ module.exports = async function firstUse(browser) {
       console.log("PASS 原筛选试算、草稿变化清读数、编辑、单项检查、阈值差额、派生重绑定、排序、双指标变化与需核查项");
       console.log("PASS 真实管理员发布与只读岗位应用，阈值、样本、指标下载和按原查询钻取");
     }
+    if (process.env.ADMIN_TEST_MONITOR === "1") await require("./monitoring-check").browserCheck({ page, width, dialog, click, button, fill, press });
     const form = page.locator(".common-table__filters");
     await fill(form.locator(".el-form-item").filter({ hasText: "状态" }).locator("input.el-input__inner"), "待复核");
     await click(form.locator(".el-form-item").filter({ hasText: "状态" }).getByText("精确匹配", { exact: true }));

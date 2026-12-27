@@ -91,3 +91,27 @@ const last = { get String() { reads++; return ""; } };
 assert.throws(() => boundedRows([first, { String: full.String + "a" }, last], ["String"], fields), { status: 422 });
 assert.equal(reads, 0);
 console.log("PASS 1 MiB 精确边界含 UTF-8 和转义，多一字节在第二行立即停止，未访问第三行");
+
+const { condition, calculateCondition } = require("../services/condition-metrics");
+/** @param {string} kind 固定业务指标。@param {Array} values 标量样本。@returns {object} 冻结 UTC 跨年基准下的读数。 */
+function monitor(kind, values) {
+  return calculateCondition({ kind, low: null, high: null }, values.map((v) => [v]), "2026-12-31T23:59:59.999Z");
+}
+assert.equal(monitor("pass", [true, false, null]).value, 50);
+assert.equal(monitor("coverage", ["", "  ", false, 0]).value, 50);
+assert.equal(monitor("coverage", [null]).value, 0);
+assert.equal(monitor("coverage", []).value, null);
+assert.equal(monitor("distinct", ["A", "a", "A ", "A", " "]).value, 3);
+assert.equal(monitor("excess", [0, 1, 0, 0, null]).value, 2);
+assert.equal(monitor("deficit", [-0.1, 3, -0.2]).value, 0.3);
+assert.throws(() => monitor("deficit", [-Number.MAX_VALUE, -Number.MAX_VALUE]), { status: 400 });
+assert.equal(monitor("deviation", [-Number.MAX_VALUE, Number.MAX_VALUE]).value, Number.MAX_VALUE);
+assert.equal(monitor("deviation", [2, 2, null]).value, 0);
+assert.equal(monitor("zero", [null, 0, 1, -1]).value, 1);
+assert.equal(monitor("runway", ["2026-12-30", "2027-01-01"]).value, 1);
+assert.equal(monitor("runway", ["2026-12-30"]).value, null);
+assert.equal(monitor("overdue", ["2026-12-30", "2026-12-31", "2027-01-01", null]).value, 1);
+assert.equal(monitor("overdue", [null]).value, null);
+assert.throws(() => condition({ key: "field", kind: "distinct", low: null, high: null },
+  { field: { type: "String", editComponent: "ElInputPassword" } }, { columns: ["field"], where: {} }), { status: 400 });
+console.log("PASS 运营指标对空白、零值、否、极大数、UTC 跨年、无未来日期与密码组件的边界");
