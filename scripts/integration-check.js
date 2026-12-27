@@ -1250,6 +1250,9 @@ async function verifyViews(admin, other, page, company, route) {
     const second = await context.newPage();
     try {
       await verifyGovernance(admin, other, reader, second, company);
+      if (process.env.ADMIN_TEST_CONTINUITY === "1") {
+        await require("./continuity-check")({ admin, other, page: second, company, route, api, roleId: role.data.objectId });
+      }
     } finally {
       await context.close();
     }

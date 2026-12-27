@@ -1099,10 +1099,34 @@ async function governanceReport(auth) {
     const query = new Parse.Query(resolveClass(name));
     query.equalTo("company", company);
     query.select(keys);
+    query.ascending("objectId");
     query.limit(501);
     const list = await query.find(master);
     if (list.length > 500) throw new HttpError(422, "GOVERNANCE_LIMIT", "本企业配置超过单类 500 条检查上限，请分项检查");
     return list.map((row) => ({ id: row.id, ...Object.fromEntries(keys.map((key) => [key, row.get(key)])) }));
+  }
+
+  /**
+   * @returns {Promise<object[]>} 仅加载本企业非删除成员的权限相关字段，按主键依次取 500 人并多读一条判尾。
+   * @throws {HttpError} 超过 5000 或有重复时拒绝整份结论。分页不提供跨请求事务快照，重要交接前应重新核对。
+   */
+  async function loadMembers() {
+    const keys = ["role", "organization", "organizationIds", "organizationScopes", "frozenUntil"];
+    const result = new Map();
+    let after;
+    for (;;) {
+      const query = new Parse.Query(Parse.User);
+      query.equalTo("company", company).notEqualTo("isDelete", true).select(keys).ascending("objectId").limit(501);
+      if (after) query.greaterThan("objectId", after);
+      const batch = await query.find(master);
+      if (result.size + batch.length > 5000) throw new HttpError(422, "GOVERNANCE_LIMIT", "非删除成员超过 5000 人，请分项检查");
+      for (const row of batch.slice(0, 500)) {
+        if (result.has(row.id)) throw new HttpError(409, "GOVERNANCE_CHANGED", "成员清单已变化，请重新检查");
+        result.set(row.id, { id: row.id, ...Object.fromEntries(keys.map((key) => [key, row.get(key)])) });
+        after = row.id;
+      }
+      if (batch.length <= 500) return [...result.values()];
+    }
   }
 
   const [modules, routes, schemas, roles, grants, orgs, members, definitions] = await Promise.all([
@@ -1112,7 +1136,7 @@ async function governanceReport(auth) {
     load("Role", ["name", "module", "systemKey", "positionManaged"]),
     load("AllotPermission", ["role", "routes", "permissions", "routePermissions", "positionManaged"]),
     load("Organization", ["name", "isActive", "parent"]),
-    load("_User", ["role", "organization", "organizationIds", "organizationScopes", "isDelete"]),
+    loadMembers(),
     Parse.Schema.all(master),
   ]);
   const ignored = new Set([...PROTECTED_SCHEMA_CLASSES, ...BLOCKED_CLASSES, ...GLOBAL_READ_CLASSES, "_User"]);

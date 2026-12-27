@@ -30,3 +30,24 @@ assert(!restored.issues.some((item) => ["menu", "noQuery", "writeOnly", "unassig
 assert.throws(() => buildReport({ ...snapshot, grants: [{ role: "r", routes: Array(10001).fill("p") }] }),
   { code: "GOVERNANCE_LINKS" });
 console.log("PASS 企业配置检查、成员去重、按页优先级与容量边界");
+const today = buildReport({ ...snapshot, members: [...snapshot.members,
+  { id: "e", role: "r", frozenUntil: new Date(Date.now() + 60000) }, { id: "f", role: "r", frozenUntil: new Date(1) }] });
+assert.equal(today.continuity.frozen, 1);
+assert.equal(today.continuity.roles[0].members, 2);
+assert.equal(today.matrix[0].members, 2);
+assert.equal(today.continuity.pages[0].menu, false);
+const moved = buildReport({ ...snapshot, schemas: [{ name: "Book", fields: { item: { type: "Pointer", targetClass: "Goods" } } }],
+  definitions: new Map([["Book", { company: { type: "Pointer", targetClass: "Company" }, item: { type: "Pointer", targetClass: "Customer" } }]]) });
+assert(moved.issues.some((item) => item.kind === "drift"));
+const many = Array.from({ length: 500 }, (_, i) => String(i));
+let reads = 0;
+const report = buildReport({ ...snapshot, modules: [{ menu: true, routes: many }],
+  grants: many.map((n) => ({ role: "role" + n, routes: [n], permissions: ["permission:query"] })),
+  routes: many.map((n) => ({ ...snapshot.routes[0], get id() { reads++; return n; } })),
+  roles: many.map((n) => ({ id: "role" + n, name: "同名", module: [n,n] })),
+});
+assert.equal(report.matrix.length, 500);
+assert.equal(report.matrix[499].pageNo,499);
+assert.equal(report.matrix[499].roleNo,499);
+assert(reads < 10000);
+console.log("PASS 冻结排除、过期冻结恢复、指针目标漂移、500 岗 × 500 页稀疏配置的页面标识访问次数", reads);
