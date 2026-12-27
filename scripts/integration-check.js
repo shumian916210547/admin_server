@@ -905,6 +905,7 @@ async function verifyViews(admin, other, page, company, route) {
   const username = `reader-${crypto.randomUUID()}`;
   const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
   const reader = await login(username, password);
+  if (process.env.ADMIN_TEST_PRESETS === "1") await require("./preset-browser").verify({ api, admin, reader, other, company });
   if (process.env.ADMIN_TEST_MONITOR === "1") await require("./monitoring-check").apiCheck({ api, admin, reader, other, view, company });
   if (process.env.ADMIN_TEST_COMPOSER === "1") await require("./library-check")({ api, admin, other, reader, company, account });
   if (process.env.ADMIN_TEST_SETUP === "1") {
@@ -1495,6 +1496,11 @@ async function verifyViews(admin, other, page, company, route) {
   }
   account.unset("role");
   await account.save(null, master);
+  if (process.env.ADMIN_TEST_PRESETS === "1") {
+    assert.equal((await api(reader, "/api/export-presets", { method: "POST",
+      body: { action: "list", className: "PublishRegression" } })).status, 403);
+    console.log("PASS 撤岗后旧会话不能读个人交接方案");
+  }
   if (process.env.ADMIN_TEST_RECORDS === "1") {
     for (const action of ["folder", "policy", "discussion", "plan", "capture", "clean", "regroup", "digest"]) {
       assert.equal((await api(reader, "/api/records", { method: "POST", body: { action, className: "PublishRegression" } })).status, 403);

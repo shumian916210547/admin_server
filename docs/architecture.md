@@ -285,3 +285,7 @@ POST /api/schema-library 仅供已登录的当前企业管理员，要求 CSRF �
 ### 成员交接核对
 
 POST /api/account/setup 的 cohort 动作限管理员与当前引导版本。一次核查本企业一至八个不同成员，复用 diagnose 逐个读取状态。任一跨企或无效成员整体拒绝，按指定顺序返回最少结果，不保存诊断、成员选择或预期动作。readRolePermissions 与常规动作授权共用解析，受管岗位优先及逐路由边界不变。只在单次诊断中复用同一权限集合，组织范围独立读取。多成员不是数据库同一时点快照。
+
+### 私人交接方案
+
+POST /api/export-presets 经过认证、CSRF、限流和 businessFields。按当前企业、用户及 delivery.表名隔离，结合工作区 revision 写入。create、replace 只接收明确的方案属性，list 和写入结果仅在字段仍可用时返回列，失效只剩方案名称、标识和失效标志。无预授权下载、行数据、筛选或定时任务。应用前客户端再检查当前视图，最终交付仍由 export-check 复验所选行。必填和组合标识是客户端交付约定，不替代入库约束。
