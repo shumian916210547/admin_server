@@ -334,6 +334,28 @@ router.post(
 
 router.use(authenticate);
 
+const { tableViews } = require("../../services/table-views.service");
+
+/**
+ * 读取本人业务视图，响应不缓存。
+ * @param {import("express").Request} req 已认证，params.className 为业务表。
+ * @param {import("express").Response} res 返回本人快照，授权及迁移错误交给统一处理。
+ * @returns {Promise<void>} 不写入数据。
+ */
+router.get("/account/views/:className", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await tableViews(req.auth, req.params.className), requestId: req.requestId });
+}));
+
+/**
+ * 修改本人视图。只在当前表和用户范围内生效。
+ * @param {import("express").Request} req 已认证并通过 CSRF，body 是版本化的单个操作。
+ * @param {import("express").Response} res 更新成功返回最新快照，冲突和校验错误由统一中间件响应。
+ * @returns {Promise<void>} 成功时增加一次版本号。
+ */
+router.post("/account/views/:className", csrfGuard, asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await tableViews(req.auth, req.params.className, req.body || {}), requestId: req.requestId });
+}));
+
 /**
  * 读取本人有效设备，忽略客户端身份参数，不改变授权。
  * @param {import("express").Request} req 已登录的 BFF 请求。

@@ -99,3 +99,7 @@ flowchart LR
 ## 运行时边界
 
 生产容器默认 node 用户，仅存储和日志路径可写，构建时校验关键依赖和编码器。挂载、权限与回滚见 [容器验收](RUNTIME.md)。
+
+## 个人工作区
+
+浏览器经 authenticate、CSRF 与业务表授权调用 /api/account/views/:className。服务拒绝平台类和无 Company 边界的表，交叉检查企业 Schema 及物理字段，读取时对失效视图隐藏条件。只保存已验证的标量定义，按 company_id、user_id、scope 唯一隔离。原子版本更新避免多窗口覆盖，参数化 SQL 不拼接表名。私有 PostgreSQL Schema 不注册到 Parse，最多增加三个连接。未执行迁移时返回 503，不创建业务数据。所有记录查询和导出仍通过原有 BFF 的 RBAC 与组织范围检查。

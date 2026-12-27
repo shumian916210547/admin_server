@@ -246,3 +246,7 @@ npm run test:collab-browser
 ## 生产容器验证
 
 见 [运行时升级与容器验收](docs/RUNTIME.md)。默认仅以 node 身份启动，持久化目录须由该身份读写。
+
+## 个人业务视图
+
+使用受控账号执行 `npm run migrate:workspace`。受保护的 `GET /api/account/views/:className` 返回当前租户本人视图和 revision。POST 携带 CSRF、revision 和 create、replace、rename、default 或 delete 单项操作。字段和业务表授权在每次请求时重查，版本冲突返回 409。详见 [使用说明](docs/SYSTEM_USAGE.md)。配套真实回归使用 `ADMIN_TEST_VIEWS=1 npm run test:integration`。

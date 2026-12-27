@@ -124,7 +124,7 @@ async function main() {
       if (docker(["exec", app, "node", "-e", 'fetch("http://127.0.0.1:3000/healthz").then(r=>process.exit(r.ok?0:1))'], {}, false) !== null) break;
       await pause(600);
     }
-    for (const script of ["seed-initial-data", "migrate-collab", "migrate-camera"]) {
+    for (const script of ["seed-initial-data", "migrate-collab", "migrate-camera", "migrate-workspace"]) {
       console.log("RUN", script);
       docker(["exec", app, "node", `scripts/${script}.js`]);
     }
