@@ -1060,6 +1060,7 @@ module.exports = async function firstUse(browser) {
     await click(button("设为默认", dialog()));
     await button("取消默认", dialog()).waitFor();
     measure("只读筛选与保存");
+    if (process.env.ADMIN_TEST_ORGANIZER === "1") await require("./view-organizer-check").browser({ page,width,dialog,click,button,fill });
     await page.close();
     const executablePath = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
     second = await browser.browserType().launch({ headless: true, ...(executablePath
@@ -1067,6 +1068,12 @@ module.exports = async function firstUse(browser) {
       : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
     await login("ledger-reader", password, second);
     await navigate(target);
+    if (process.env.ADMIN_TEST_ORGANIZER === "1") {
+      await page.getByRole("button", { name: "交接副本",exact: true }).waitFor();
+      const shortcuts = page.getByRole("button",{ name: /^(交接副本|待复核物料 · 默认)$/ });
+      assert.deepEqual(await shortcuts.allInnerTexts(),["交接副本","待复核物料 · 默认"]);
+      console.log("PASS 固定副本优先显示，跨浏览器默认查询仍用原视图");
+    }
     if (cards) await require("./card-browser").restored({ page, width, button, dialog, click });
     await page.getByText(/共\s*2\s*条/).first().waitFor();
     const data = page.locator(".common-table__data");
@@ -1098,7 +1105,15 @@ module.exports = async function firstUse(browser) {
     }
     const view = await page.request.get(origin + "/api/account/views/MaterialLedger");
     assert.equal(view.status(), 200);
-    assert.equal((await view.json()).data.items.length, 1);
+    const privateViews = (await view.json()).data;
+    if (process.env.ADMIN_TEST_ORGANIZER === "1") {
+      assert.deepEqual(privateViews.items.map(item => item.name),["待复核物料","交接副本"]);
+      assert.equal(privateViews.defaultId,privateViews.items[0].id);
+      assert(privateViews.items[1].pinned && privateViews.items[1].category === "周报");
+      assert.deepEqual(privateViews.items[1].view,privateViews.items[0].view);
+      assert.deepEqual(privateViews.items[1].cards,privateViews.items[0].cards);
+      assert(!privateViews.items[1].previous);
+    } else assert.equal(privateViews.items.length,1);
     const csrf = await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf"));
     assert(csrf);
     if (process.env.ADMIN_TEST_STARTER === "1") {

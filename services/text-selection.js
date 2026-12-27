@@ -7,6 +7,6 @@
  */
 function isTextSelection(values) {
   return Array.isArray(values) && values.length > 0 && values.length <= 30 && new Set(values).size === values.length &&
-    values.every((item) => typeof item === "string" && item.trim() && item.length <= 200 && !/[\x00\r\n]/.test(item));
+    values.every((item) => typeof item === "string" && item.isWellFormed() && item.trim() && item.length <= 200 && !/[\x00\r\n]/.test(item));
 }
 module.exports = { isTextSelection };

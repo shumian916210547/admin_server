@@ -165,3 +165,14 @@ console.log("PASS UTC 闰日账龄与到期计划、等长窗口和无基数、�
   assert(!Object.hasOwn(tasks[0], "estimate"));
   console.log("PASS 试排重要优先、撞期跳过、已完成不占用、超支保留、计划再验、清空估时与实耗零");
 }
+
+{
+  const password = { ...fields, String: { ...fields.String, editComponent: "ElInputPassword" } };
+  for (const item of [view, { ...view, columns: ["Number"] }, { ...view, where: {}, exact: {} }]) {
+    assert.throws(() => validateView(item,password), { status: 400 });
+  }
+  for (const value of ["\uD800",["正常","\uDC00"]]) {
+    assert.throws(() => validateView({ ...view, where: { String: value },exact: {} },fields), { status: 400 });
+  }
+  console.log("PASS 普通视图拒绝非保留名密码组件的筛选和展示，拒绝孤立代理字符");
+}

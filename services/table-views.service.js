@@ -20,7 +20,7 @@ function shape(input, keys) {
 function valid(value, type) {
   if (type === "Number") return Number.isFinite(value);
   if (type === "Boolean") return typeof value === "boolean";
-  if (type === "String") return typeof value === "string" && value.length > 0 && value.length <= 200 && !value.includes("\0");
+  if (type === "String") return typeof value === "string" && value.length > 0 && value.length <= 200 && value.isWellFormed() && !value.includes("\0");
   return type === "Date" && typeof value === "string" && /^\d{4}-\d\d-\d\dT/.test(value) &&
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
@@ -34,7 +34,8 @@ function valid(value, type) {
 function validateView(input, fields) {
   shape(input, ["where", "exact", "sort", "columns", "density", "pageSize"]);
   const { where, exact, sort, columns, density, pageSize } = input;
-  const names = Object.keys(fields).filter((key) => /^[A-Za-z][A-Za-z0-9_]*$/.test(key) && !reserved.has(key));
+  const names = Object.keys(fields).filter((key) => /^[A-Za-z][A-Za-z0-9_]*$/.test(key) && !reserved.has(key) &&
+    fields[key].editComponent !== "ElInputPassword");
   const filterable = names.filter((key) => fields[key].isFilter && fields[key].editComponent && types.includes(fields[key].type));
   shape(where, filterable);
   shape(exact, Object.keys(where).filter((key) => fields[key].type === "String"));
@@ -78,25 +79,40 @@ function cardLayout(cards, view, fields) {
   return { mode, group, brief };
 }
 
+/** @param {object} item 限本人读取的条件与布局。 @param {object} fields 已授权列。
+ * @returns {object|null} 有效定义或空。过期条件和上一版从不返回。非校验错误向外传播。
+ */
+function replayable(item, fields) {
+  if (!item) return null;
+  try {
+    validateView(item.view, fields);
+    if (Object.keys(item.types).some((key) => item.types[key] !== fields[key]?.type)) return null;
+    const cards = cardLayout(item.cards, item.view, fields);
+    return { view: item.view, ...(cards ? { cards } : {}) };
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status !== 400) throw error;
+    return null;
+  }
+}
+
+/** @param {object} item 有效配置。 @returns {object} 只复制查询与布局，避免历史链、默认和固定状态传递。 */
+function definition(item) {
+  return { view: item.view, types: item.types, cards: item.cards };
+}
+
 /**
  * 在每次读取时标记失效视图，禁止返回已移除字段的历史条件。
  * @param {object} snapshot 受公司、账号和表隔离的快照。 @param {object} fields 当前授权元数据。
  * @returns {object} 给本人使用的视图列表，无写入。非验证错误继续上抛。
  */
 function present({ revision, content }, fields) {
-  const items = [];
-  for (const item of content.items || []) {
-    try {
-      validateView(item.view, fields);
-      if (Object.keys(item.types).some((key) => item.types[key] !== fields[key]?.type)) throw badRequest("字段类型变更");
-      const cards = cardLayout(item.cards, item.view, fields);
-      items.push({ id: item.id, name: item.name, view: item.view, ...(cards ? { cards } : {}) });
-    } catch (error) {
-      if (!(error instanceof HttpError) || error.status !== 400) throw error;
-      items.push({ id: item.id, name: item.name, stale: true });
-    }
-  }
-  return { revision, defaultId: content.defaultId || null, items, cardLayouts: true };
+  const items = (content.items || []).map(item => {
+    const active = replayable(item, fields);
+    return { id: item.id, name: item.name, ...(active || { stale: true }),
+      ...(item.pinned ? { pinned: true } : {}), ...(item.category ? { category: item.category } : {}),
+      ...(item.previous ? { previous: replayable(item.previous, fields) ? "ready" : "stale" } : {}) };
+  });
+  return { revision, defaultId: content.defaultId || null, items, cardLayouts: true, organizer: true };
 }
 
 /**
@@ -121,21 +137,50 @@ async function tableViews(auth, className, command) {
   } else if (index < 0 && !(action === "default" && id === null)) {
     throw notFound("个人视图不存在");
   }
-  if (["create", "rename"].includes(action)) {
-    if (typeof name !== "string" || !name.trim() || name.length > 36 || /[\x00-\x1f\x7f]/.test(name)) {
+  if (["create", "rename", "copy"].includes(action)) {
+    if (typeof name !== "string" || !name.trim() || !name.isWellFormed() || name.length > 36 || /[\x00-\x1f\x7f]/.test(name)) {
       throw badRequest("请输入 1 至 36 字的视图名称");
     }
-    if (items.some((item) => item.id !== id && item.name.toLowerCase() === name.trim().toLowerCase())) {
+    if (items.some((item) => (action !== "rename" || item.id !== id) && item.name.toLowerCase() === name.trim().toLowerCase())) {
       throw new HttpError(409, "VIEW_NAME", "该视图名称已使用");
     }
   }
-  if (action === "create" || action === "replace") {
+  const item = items[index];
+  if (["copy","classify","pin","unpin","restore","forget"].includes(action)) {
+    shape(command, ["revision","action","id", ...(["copy","classify"].includes(action) ? ["name"] : [])]);
+  }
+  if (action === "copy") {
+    if (items.length >= 15 || !replayable(item, fields)) throw badRequest("请检查空间与原视图是否可用");
+    items.push({ ...definition(item), id: randomUUID(), name: name.trim() });
+  } else if (action === "classify") {
+    if (typeof name !== "string" || name.length > 20 || !name.isWellFormed() || /[\x00-\x1f\x7f]/.test(name)) {
+      throw badRequest("分类最多 20 个字符，留空移出分类");
+    }
+    if (name.trim()) item.category = name.trim();
+    else delete item.category;
+  } else if (action === "pin") {
+    if (!replayable(item, fields) || items.filter(entry => entry !== item && entry.pinned).length >= 3) throw badRequest("最多固定三个有效视图，请先取消其他固定项");
+    item.pinned = true;
+  } else if (action === "unpin") {
+    delete item.pinned;
+  } else if (action === "restore" || action === "forget") {
+    if (!item.previous) throw badRequest("没有保留的上次配置");
+    if (action === "restore") {
+      if (!replayable(item.previous, fields)) throw badRequest("上次配置已失效，请检查字段");
+      Object.assign(item, definition(item.previous));
+    }
+    delete item.previous;
+  } else if (action === "create" || action === "replace" || action === "checkpoint") {
     validateView(view, fields);
     const cards = cardLayout(command.cards, view, fields);
     const keys = [...view.columns, ...Object.keys(view.where)];
     const types = Object.fromEntries(keys.map((key) => [key, fields[key].type]));
     if (action === "create") items.push({ id: randomUUID(), name: name.trim(), view, types, cards });
-    else Object.assign(items[index], { view, types, cards });
+    else {
+      if (action === "checkpoint" && replayable(item, fields)) item.previous = definition(item);
+      else delete item.previous;
+      Object.assign(item, { view, types, cards });
+    }
   } else if (action === "rename") {
     items[index].name = name.trim();
   } else if (action === "delete") {

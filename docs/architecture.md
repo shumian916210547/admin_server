@@ -309,3 +309,9 @@ POST /api/export-presets 经过认证、CSRF、限流和 businessFields。按当
 businessRules 由 options 返回。复用已授权列、类型、工作区版本和既有移交格式。组合字段的值经过转换后按有序二元组区分，保留零与否。批量同一组合只探测一次，最多 20 次，每次用两个相等条件限定并只取一条版本，不统计总量。修改草稿最多查两条以排除原行。提交时再次执行预检，无数据库唯一性担保。月末按 UTC，格式模板逐位匹配，不运行用户表达式。缺列不读取继承属性。
 
 验证命令在隔离的集群使用 ADMIN_TEST_INTAKE=1 ADMIN_TEST_BUSINESS_RULES=1 ADMIN_TEST_VIEWS=1 npm run test:integration。旧规则历史验证单独在新集群配 ADMIN_TEST_INTAKE=1 ADMIN_TEST_POLICY=1 ADMIN_TEST_VIEWS=1，保留请求限额。另配 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 和宽度 390 或 1440 验证界面。
+
+### 视图整理与重放
+
+服务端返回 organizer 能力。按原工作区版本写入，copy 仅复制当前仍有效的定义，classify 修改本人分类，pin 与 unpin 只改变入口优先级。checkpoint 对有效定义保留单层副本，普通 replace 清除旧配置。restore 与 forget 均消耗副本。响应最多包含旧版是否可用的标记，仅在恢复时重验后返回新的当前定义。读取、比较和写入不提供其他人身份参数。原有容量按含备份在内的全部配置检查。
+
+在一次性集群以 ADMIN_TEST_VIEWS=1 ADMIN_TEST_ORGANIZER=1 npm run test:integration 验证权限和配置漂移。另配 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 和真实 390 或 1440 宽度，核实只读成员退出再登录。
