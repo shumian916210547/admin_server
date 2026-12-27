@@ -2204,6 +2204,7 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", serviceWorkers: "block" });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    const weatherTest = process.env.ADMIN_TEST_WEATHER === "1" ? await require("./weather-fixture")(page) : null;
     await page.goto(`${process.env.PUBLIC_ORIGIN}/login`);
     /** @param {string} stage 阶段。 @returns {Promise<void>} 仅汇总同源构建产物解码字节数，不记录地址、凭据、业务值。 */
     async function bytes(stage) {
@@ -2225,6 +2226,7 @@ async function main() {
     const healthCard = page.getByRole("region", { name: "系统健康" });
     await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
     await bytes("home");
+    if (weatherTest) await weatherTest.verify();
     if (process.env.ADMIN_TEST_FINDER === "1") await require("./finder-browser")({ page, admin, other, api });
     if (process.env.ADMIN_TEST_DESK === "1") await verifyDesk(admin, other, page);
     const ready = await api({}, "/api/readiness");
