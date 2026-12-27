@@ -2254,6 +2254,7 @@ async function main() {
       }
     }
     if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_RECORDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_ROSTER === "1") await require("./roster-browser")({ admin, api, other, page, login });
     if (process.env.ADMIN_TEST_DIAGNOSTICS === "1") await require("./schema-health-browser")({page,api,admin,other});
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
