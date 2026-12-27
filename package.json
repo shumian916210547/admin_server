@@ -47,7 +47,8 @@
     "test:integration": "node scripts/integration-check.js",
     "audit:prod": "npm audit --omit=dev --audit-level=high",
     "migrate:camera": "node scripts/migrate-camera.js",
-    "test:camera": "node scripts/camera-test.js"
+    "test:camera": "node scripts/camera-test.js",
+    "test:docker": "node scripts/docker-smoke.js"
   },
   "dependencies": {
     "axios": "^1.21.2",
@@ -67,7 +68,7 @@
     "playwright": "^1.62.1"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": "^24.24.0"
   },
   "overrides": {
     "@fastify/busboy": "^3.2.5",

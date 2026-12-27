@@ -591,3 +591,9 @@ npm run test:collab-browser
 系统管理员通过 `POST /api/positions/:positionId/preview` 携带 CSRF、`pagePermissions` 完整草稿、可选 `name` 与 `page`（正整数，默认 1）预览当前企业的普通岗位。复用保存的页面和按钮校验，按配置的页面返回差异、成员数量、停用数量及每页 10 人。仅读取，不修复配置。动态业务授权同时校验企业、岗位和路由；旧数据中的跨企业授权、非数组权限将失效。升级前复核此类历史记录，必要时通过本企业岗位管理重新授权。
 
 在隔离后端独立执行 `ADMIN_TEST_POSITION=1 npm run test:integration`，验证普通成员、CSRF、跨租户、11 位成员分页、取消后数据不变、390px 与历史错配授权。不要把所有领域的登录测试叠加在同一集群，以免触发登录限流。
+
+## 当前应用运行时（2026-12-26 PST）
+
+前后端使用 Node.js 24.24.0 或更高的 24.x，运行 `npm ci» 并重新构建静态资源。早期章节中的旧版 Node 要求只用于查阅历史。CI 的 setup-node 明确选择应用版本，Actions 自身的运行时独立。升级前备份配置、PostgreSQL、文件及旧镜像。API 先行更新，再替换 Web。此批不改数据结构，可先恢复静态资源再回退已有镜像，保留资源卷并检查 UID 1000 有写权限。旧 Node 20 不宜长期上线。
+
+API 镜像将 `/app/resources» 和 `/app/logs» 交给 node 用户。挂载空目录会覆盖镜像权限，需要提前准备所有者和访问模式。用 `npm run test:docker -- 本地镜像标签 volume --media» 进行隔离验证，先准备 postgres:17-alpine，详见后端 docs/RUNTIME.md。

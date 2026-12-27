@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: "24.24.0"
           cache: npm
       - run: npm ci
       - run: npm run check
@@ -25,3 +25,18 @@ jobs:
       - run: npm run test:regression
       - run: npm run audit:prod
       - run: npm audit --audit-level=high
+
+  production-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.24.0"
+      - run: docker pull postgres:17-alpine
+      - run: docker build -t admin-local:ci .
+      - run: npm run test:docker -- admin-local:ci default --media
+      - run: npm run test:docker -- admin-local:ci volume --media

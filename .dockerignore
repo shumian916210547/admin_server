@@ -4,3 +4,11 @@ node_modules
 logs
 resources
 npm-debug.log
+**/.env*
+**/.npmrc
+**/*.pem
+**/*.key
+**/*.dump
+**/*.log
+**/backups
+.github
