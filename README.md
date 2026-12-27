@@ -1,8 +1,8 @@
 # Shumian Admin Server · Secure Express BFF
 
-> **最新正式版**（2026-12-26 PST 核对）　[API v1.9.0 使用文档](https://github.com/shumian916210547/admin_server/blob/v1.9.0/README.md) · [Web v0.10.0 使用文档](https://github.com/shumian916210547/vue_admin/blob/v0.10.0/README.md)
+> **最新正式版** 请核对 [API Releases](https://github.com/shumian916210547/admin_server/releases/latest) 与 [Web Releases](https://github.com/shumian916210547/vue_admin/releases/latest)。此版本配套文档为 [API v1.10.0](https://github.com/shumian916210547/admin_server/blob/v1.10.0/README.md) · [Web v0.11.0](https://github.com/shumian916210547/vue_admin/blob/v0.11.0/README.md) · [升级与回退](docs/UPGRADE_2026_12.md)。
 >
-> **master 可能包含未发布功能。** 两仓 package 版本与正式版相同时，功能也可能不同。例如个人排期和日历下载在这对标签之后加入。按标签安装请对照上述文档，使用主干请同时记录两个提交号。
+> **master 可能包含未发布功能。** 即使 package 版本号相同，按标签安装也请核对相应标签文档。使用主干时记录两仓的完整提交号。
 
 [![API CI](https://github.com/shumian916210547/admin_server/actions/workflows/ci.yml/badge.svg)](https://github.com/shumian916210547/admin_server/actions/workflows/ci.yml)
 
