@@ -16,6 +16,7 @@ const {
   registerAdminSession,
   revokeCurrentAdminSession,
   listOnlineMemberSessions,
+  revokeMemberSelection,
   forceLogoutOnlineMember,
   freezeOnlineMember,
 } = require("../../services/admin-session.service");
@@ -1104,6 +1105,20 @@ router.get(
   })
 );
 
+/**
+ * @param {import("express").Request} req 已认证且通过 CSRF。仅管理员可提交另一成员的至多二十条会话登记与活动时间。
+ * @param {import("express").Response} res 仅返回撤销条数，绝不返回内部凭据。
+ * @returns {Promise<void>} 仅撤销已确认选择。越权、过期或快照变化由错误中间件处理。
+ */
+router.post("/online-members/:userId/revoke-selection", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 30, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`,
+  standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "REVOCATION_BUSY", message: "撤销操作频繁，请稍后重试" } },
+}), asyncHandler(async (req, res) => {
+  const data = await revokeMemberSelection(req.auth, req.params.userId, req.body);
+  res.set("Cache-Control", "no-store").json({ data, requestId: req.requestId });
+}));
+
 router.post(
   "/online-members/:userId/force-logout",
   csrfGuard,
@@ -1124,12 +1139,12 @@ router.post(
   csrfGuard,
   /**
    * 在指定分钟内冻结目标账号并撤销其现有管理端会话，冻结状态由登录和每次认证共同校验。
-   * @param {import("express").Request} req 已认证并通过 CSRF 校验的请求，body.durationMinutes 为冻结分钟数。
+   * @param {import("express").Request} req 已认证并通过 CSRF 校验的请求，body.durationMinutes 为冻结分钟数，也可改用 body.until 传入 UTC 恢复时间，两者互斥。
    * @param {import("express").Response} res 返回冻结截止时间和目标成员标识，不返回账号凭据。
    * @returns {Promise<void>} 冻结完成返回 200；时长、成员或权限非法交给统一错误中间件。
    */
   asyncHandler(async (req, res) => {
-    const result = await freezeOnlineMember(req.auth, req.params.userId, req.body?.durationMinutes);
+    const result = await freezeOnlineMember(req.auth, req.params.userId, req.body?.durationMinutes, req.body?.until);
     res.json({ data: result, requestId: req.requestId });
   })
 );
