@@ -241,6 +241,7 @@ async function getTenantUser(auth, userId) {
   const query = new Parse.Query(Parse.User);
   query.equalTo("company", pointer("Company", auth.companyId));
   query.equalTo("objectId", userId.trim());
+  query.notEqualTo("isDelete", true);
   const user = await query.first(master);
   if (!user) throw notFound("成员不存在或不属于当前企业");
   return user;
@@ -249,7 +250,7 @@ async function getTenantUser(auth, userId) {
 /**
  * 查询当前企业仍有有效 JWT 的在线会话，并返回按最近心跳排序的成员设备列表。
  * @param {{companyId: string, isAdmin?: boolean}} auth 当前管理员认证上下文。
- * @returns {Promise<{sessions: Array<Record<string, unknown>>, count: number, checkedAt:string, limited:boolean}>} 列表、已交付数量、读取时点和上限提示。
+ * @returns {Promise<{sessions: Array<Record<string, unknown>>, count: number, checkedAt:string, limited:boolean, selection:boolean}>} 列表、已交付数量、读取时点和上限提示。
  * @throws {import("../lib/http-error").HttpError} 非管理员或会话 Schema 查询失败时抛出。
  */
 async function listOnlineMemberSessions(auth) {
@@ -272,34 +273,96 @@ async function listOnlineMemberSessions(auth) {
   const records = await query.find(master);
   // 再核对实际展开的成员，避免两次读取之间的转移暴露其他企业的最新资料。
   const sessions = records.slice(0, MAX_ONLINE_SESSIONS).map((row) => onlineSessionDto(row, auth, now)).filter(Boolean);
-  return { sessions, count: sessions.length, checkedAt: now.toISOString(), limited: records.length > MAX_ONLINE_SESSIONS };
+  return { sessions, selection: true, count: sessions.length, checkedAt: now.toISOString(), limited: records.length > MAX_ONLINE_SESSIONS };
+}
+
+/** 管理员一次确认最多二十个会话。整账号操作也按此上限逐批提交，避免无界并发。 */
+const REVOKE_LIMIT = 20;
+
+/**
+ * @param {object} auth 已认证且已校验管理员身份的企业上下文。
+ * @param {string} userId 已按本企业复验的目标账号。@param {Date} now 撤销起始时点。
+ * @param {boolean} legacy 整账号撤销还须处理缺少到期字段的旧登记。
+ * @returns {Parse.Query} 服务端固定会话范围。不查询已过期或已撤销记录，不读取内部会话号。
+ */
+function accountSessions(auth, userId, now, legacy) {
+  const live = new Parse.Query(ADMIN_SESSION_CLASS).greaterThan("expiresAt", now);
+  const query = legacy ? Parse.Query.or(live, new Parse.Query(ADMIN_SESSION_CLASS).doesNotExist("expiresAt")) : live;
+  query.equalTo("company", pointer("Company", auth.companyId));
+  query.equalTo("user", pointer("_User", userId));
+  query.doesNotExist("revokedAt");
+  query.select("lastSeenAt", "createdAt", "deviceInfo");
+  return query;
 }
 
 /**
- * 撤销当前企业目标成员的全部在线会话，使其现有 JWT 在下一次请求时立即失效。
- * @param {{companyId: string, isAdmin?: boolean}} auth 当前管理员认证上下文。
- * @param {unknown} userId 目标成员 objectId。
- * @returns {Promise<{userId: string, revokedCount: number}>} 被撤销的会话数量。
- * @throws {import("../lib/http-error").HttpError} 目标成员不存在、权限不足或数据写入失败时抛出。
+ * @param {Parse.Object[]} rows 已限定本企业及账号的未撤销登记，最多二十条。
+ * @param {Date} at 操作时点。@returns {Promise<void>} 单批事务写入撤销时间和固定原因，失败继续抛出。
+ */
+async function invalidateGroup(rows, at) {
+  for (const row of rows) row.set({ revokedAt: at, revokedReason: "管理员强制下线" });
+  await Parse.Object.saveAll(rows, { ...master, transaction: true });
+}
+
+/**
+ * @param {object} auth 已验证身份。@param {string} userId 当前企业目标成员，管理员本人由个人设备页处理。
+ * @param {object} body 仅接收 1–20 个同一成员的会话记录标识与上次活动时间，不接受登录凭据或范围参数。
+ * @returns {Promise<{revokedCount:number}>} 复读全部选项并在一个事务内撤销，不兜底为整账号操作。
+ * @throws {HttpError} 参数异常 400，非管理员或本人 403，目标不可用 404，快照变化 409，存储错误向上抛出。
+ */
+async function revokeMemberSelection(auth, userId, body) {
+  const user = await getTenantUser(auth, userId);
+  if (auth.userId === user.id) throw forbidden("请在个人登录设备中管理自己的会话");
+  const rows = body?.sessions;
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > REVOKE_LIMIT || Object.keys(body).length !== 1) {
+    throw badRequest("请选择同一成员的一至二十个会话");
+  }
+  const expected = new Map();
+  for (const row of rows) {
+    const { objectId, lastSeenAt } = row || {};
+    if (typeof objectId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(objectId) || expected.has(objectId) ||
+        typeof lastSeenAt !== "string" || lastSeenAt.length !== 24 || !Number.isFinite(Date.parse(lastSeenAt)) ||
+        Object.keys(row).length !== 2) throw badRequest("会话选择或活动时间无效");
+    expected.set(objectId, lastSeenAt);
+  }
+  await ensureAdminSessionInfrastructure();
+  const now = new Date();
+  const query = accountSessions(auth, user.id, now, false);
+  query.containedIn("objectId", [...expected.keys()]);
+  query.limit(REVOKE_LIMIT);
+  const records = await query.find(master);
+  if (records.length !== expected.size || records.some((row) =>
+    expected.get(row.id) !== (row.get("lastSeenAt") || row.createdAt)?.toISOString())) {
+    throw new HttpError(409, "ACTIVITY_CHANGED", "会话或活动时间已改变，请刷新后重新选择");
+  }
+  await getTenantUser(auth, user.id);
+  await invalidateGroup(records, now);
+  return { revokedCount: records.length };
+}
+
+/**
+ * @param {object} auth 已认证管理员。@param {unknown} userId 当前企业内目标用户标识。
+ * @returns {Promise<{userId:string,revokedCount:number}>} 按请求开始时点逐批撤销。新登录仍需冻结账号才能阻止。
+ * @throws {HttpError} 权限、身份、存储错误或达到安全上限且仍有剩余时拒绝。已完成的批次不会回滚。
  */
 async function forceLogoutOnlineMember(auth, userId) {
   const user = await getTenantUser(auth, userId);
   await ensureAdminSessionInfrastructure();
-  const query = new Parse.Query(ADMIN_SESSION_CLASS);
-  query.equalTo("company", pointer("Company", auth.companyId));
-  query.equalTo("user", pointer("_User", user.id));
-  query.doesNotExist("revokedAt");
-  query.limit(MAX_ONLINE_SESSIONS);
-  const records = await query.find(master);
-  const revokedAt = new Date();
-  await Promise.all(
-    records.map((record) => {
-      record.set("revokedAt", revokedAt);
-      record.set("revokedReason", "管理员强制下线");
-      return record.save(null, master);
-    })
-  );
-  return { userId: user.id, revokedCount: records.length };
+  const now = new Date();
+  let revokedCount = 0;
+  while (revokedCount <= MAX_ONLINE_SESSIONS) {
+    const query = accountSessions(auth, user.id, now, true);
+    query.lessThanOrEqualTo("createdAt", now);
+    query.ascending("objectId");
+    query.limit(REVOKE_LIMIT);
+    const rows = await query.find(master);
+    if (!rows.length) return { userId: user.id, revokedCount };
+    if (revokedCount + rows.length > MAX_ONLINE_SESSIONS) break;
+    if (revokedCount) await getTenantUser(auth, user.id);
+    await invalidateGroup(rows, now);
+    revokedCount += rows.length;
+  }
+  throw new HttpError(409, "REVOKE_INCOMPLETE", "部分会话已撤销，请刷新核对剩余会话");
 }
 
 /**
@@ -307,17 +370,25 @@ async function forceLogoutOnlineMember(auth, userId) {
  * @param {{companyId: string, isAdmin?: boolean}} auth 当前管理员认证上下文。
  * @param {unknown} userId 目标成员 objectId。
  * @param {unknown} durationMinutes 冻结时长，单位为分钟，范围 1 至 43200。
+ * @param {unknown} [until] 可选 UTC ISO 恢复时刻。与分钟互斥，须在未来 1 分钟至 30 天内。
  * @returns {Promise<{userId: string, frozenUntil: string}>} 冻结截止时间和目标用户标识。
  * @throws {import("../lib/http-error").HttpError} 时长无效、目标不存在或写入失败时抛出 400/403/404。
  */
-async function freezeOnlineMember(auth, userId, durationMinutes) {
+async function freezeOnlineMember(auth, userId, durationMinutes, until) {
   const user = await getTenantUser(auth, userId);
   await ensureOrganizationInfrastructure();
-  const minutes = Number(durationMinutes);
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_FREEZE_MINUTES) {
+  const minutes = typeof durationMinutes === "number" ? durationMinutes :
+    typeof durationMinutes === "string" && /^\d{1,5}$/.test(durationMinutes) ? Number(durationMinutes) : NaN;
+  const now = Date.now();
+  let frozenUntil;
+  if (until !== undefined) {
+    const stamp = typeof until === "string" && until.length === 24 ? Date.parse(until) : NaN;
+    if (durationMinutes !== undefined || !Number.isFinite(stamp) || new Date(stamp).toISOString() !== until ||
+        stamp - now < 60_000 || stamp - now > MAX_FREEZE_MINUTES * 60_000) throw badRequest("请只选择未来一分钟至三十天内的恢复时间");
+    frozenUntil = new Date(stamp);
+  } else if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_FREEZE_MINUTES) {
     throw badRequest(`冻结时长必须是 1 到 ${MAX_FREEZE_MINUTES} 分钟之间的整数`);
-  }
-  const frozenUntil = new Date(Date.now() + minutes * 60_000);
+  } else frozenUntil = new Date(now + minutes * 60_000);
   user.set("frozenUntil", frozenUntil);
   await user.save(null, master);
   await forceLogoutOnlineMember(auth, user.id);
@@ -441,6 +512,7 @@ module.exports = {
   validateAndTouchAdminSession,
   revokeCurrentAdminSession,
   listOnlineMemberSessions,
+  revokeMemberSelection,
   forceLogoutOnlineMember,
   freezeOnlineMember,
 };
