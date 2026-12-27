@@ -172,6 +172,20 @@ module.exports = async function firstUse(browser) {
       await submit();
       await page.locator(".schema-page__table .el-table__row").filter({ hasText: "MaterialLedger" }).first().waitFor();
       measure("模板建表与生成路由");
+      if (process.env.ADMIN_TEST_NARROW === "1") {
+        const row = page.locator(".schema-page__table .el-table__row").filter({ hasText:"MaterialLedger" }).first();
+        await row.getByText("正常",{exact:true}).waitFor();
+        const pending = page.waitForResponse(response => {
+          if (!response.url().endsWith("/api/data/query")) return false;
+          const body = response.request().postDataJSON();
+          return body.resultMode === "probe" && body.className === "MaterialLedger";
+        });
+        await click(button("检测状态"));
+        assert.deepEqual((await (await pending).json()).data,{ accessible:true });
+        await row.getByText("正常",{exact:true}).waitFor();
+        console.log("PASS 空表访问检测仅返回正常状态，未发送业务行",width);
+        measure("独立手动检测");
+      }
     } else {
       await fill(dialog().getByPlaceholder("请输入表格名称"), "MaterialLedger");
       await fill(dialog().getByPlaceholder("请输入表格别名"), "物料台账");

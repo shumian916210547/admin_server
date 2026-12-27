@@ -1113,9 +1113,23 @@ router.post(
   asyncHandler(async (req, res) => {
     // 业务行导出前的窄投影复核与普通查询共用认证和 CSRF。
     const checking = req.body?.exportColumns !== undefined;
+    const mode = req.body?.resultMode;
+    if (mode !== undefined && (checking || !["rows", "count", "probe"].includes(mode))) {
+      throw badRequest("请确认结果类型；导出复核不能指定结果类型");
+    }
+    if (mode === "probe") {
+      // 探测走正常查询权限和数据范围。固定投影与上限，不接受任意过滤、关联、报表选项或绕过导出校验。
+      if (Object.keys(req.body).some(key => !["className", "resultMode", "limit", "select"].includes(key))) {
+        throw badRequest("访问检测不支持其他参数");
+      }
+      await queryRecords(req.auth, { className: req.body.className, select: ["objectId"], limit: 1 }, { count: false });
+      res.set("Cache-Control", "no-store").json({ data: { accessible: true }, requestId: req.requestId });
+      return;
+    }
+    const options = mode === "rows" ? { count: false } : mode === "count" ? { countOnly: true } : {};
     const result = checking ? await require("../../services/export-check.service").verifySelection(req.auth, req.body)
-      : await queryRecords(req.auth, req.body);
-    if (checking) res.set("Cache-Control", "no-store");
+      : await queryRecords(req.auth, req.body, options);
+    if (checking || mode) res.set("Cache-Control", "no-store");
     res.json({ data: result, requestId: req.requestId });
   })
 );
