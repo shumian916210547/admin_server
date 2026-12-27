@@ -1100,7 +1100,7 @@ router.get(
    */
   asyncHandler(async (req, res) => {
     const result = await listOnlineMemberSessions(req.auth);
-    res.json({ data: result, requestId: req.requestId });
+    res.set("Cache-Control", "no-store").json({ data: result, requestId: req.requestId });
   })
 );
 

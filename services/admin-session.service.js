@@ -132,12 +132,14 @@ function sessionExpiry(now) {
 /**
  * 将在线会话记录转换为管理页面的脱敏 DTO；不返回 JWT、CSRF 或内部 sessionId。
  * @param {Parse.Object} record AdminSession 记录，必须已 include user。
- * @returns {Record<string, unknown> | null} 在线会话 DTO；用户记录缺失时返回 null。
+ * @param {object} auth 管理员当前的企业与身份。 @param {Date} now 读取时间。
+ * @returns {Record<string, unknown> | null} 只展示仍属于本企业的可用成员，缺少必要字段时不交付。
  */
-function onlineSessionDto(record) {
+function onlineSessionDto(record, auth, now) {
   const user = record.get("user");
   const userId = pointerId(user);
-  if (!userId) return null;
+  if (!userId || pointerId(user.get?.("company")) !== auth.companyId ||
+      user.get("isDelete") === true || user.get("frozenUntil") > now) return null;
   const createdAt = record.createdAt?.toISOString?.() || null;
   const lastSeenAt = record.get("lastSeenAt")?.toISOString?.() || createdAt;
   return {
@@ -147,6 +149,8 @@ function onlineSessionDto(record) {
     name: user.get?.("name") || user.get?.("nickname") || user.get?.("username") || "未命名成员",
     phone: user.get?.("phone") || user.get?.("mobilePhone") || "",
     onlineAt: createdAt,
+    expiresAt: record.get("expiresAt")?.toISOString?.() || null,
+    own: userId === auth.userId,
     lastSeenAt,
     deviceInfo: record.get("deviceInfo") || "未知设备",
   };
@@ -245,7 +249,7 @@ async function getTenantUser(auth, userId) {
 /**
  * 查询当前企业仍有有效 JWT 的在线会话，并返回按最近心跳排序的成员设备列表。
  * @param {{companyId: string, isAdmin?: boolean}} auth 当前管理员认证上下文。
- * @returns {Promise<{sessions: Array<Record<string, unknown>>, count: number}>} 在线会话脱敏列表与数量。
+ * @returns {Promise<{sessions: Array<Record<string, unknown>>, count: number, checkedAt:string, limited:boolean}>} 列表、已交付数量、读取时点和上限提示。
  * @throws {import("../lib/http-error").HttpError} 非管理员或会话 Schema 查询失败时抛出。
  */
 async function listOnlineMemberSessions(auth) {
@@ -254,13 +258,21 @@ async function listOnlineMemberSessions(auth) {
   const query = new Parse.Query(ADMIN_SESSION_CLASS);
   query.equalTo("company", pointer("Company", auth.companyId));
   query.doesNotExist("revokedAt");
-  query.greaterThan("expiresAt", new Date());
+  const now = new Date();
+  query.greaterThan("expiresAt", now);
+  const member = new Parse.Query(Parse.User);
+  member.equalTo("company", pointer("Company", auth.companyId));
+  member.notEqualTo("isDelete", true);
+  query.matchesQuery("user", member);
   query.include("user");
-  query.descending("lastSeenAt");
-  query.limit(MAX_ONLINE_SESSIONS);
+  query.select(["createdAt", "lastSeenAt", "expiresAt", "deviceInfo", "user.company", "user.isDelete",
+    "user.frozenUntil", "user.username", "user.phone", "user.mobilePhone", "user.name", "user.nickname"]);
+  query.descending("lastSeenAt", "objectId");
+  query.limit(MAX_ONLINE_SESSIONS + 1);
   const records = await query.find(master);
-  const sessions = records.map(onlineSessionDto).filter(Boolean);
-  return { sessions, count: sessions.length };
+  // 再核对实际展开的成员，避免两次读取之间的转移暴露其他企业的最新资料。
+  const sessions = records.slice(0, MAX_ONLINE_SESSIONS).map((row) => onlineSessionDto(row, auth, now)).filter(Boolean);
+  return { sessions, count: sessions.length, checkedAt: now.toISOString(), limited: records.length > MAX_ONLINE_SESSIONS };
 }
 
 /**
