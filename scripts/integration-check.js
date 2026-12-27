@@ -1632,6 +1632,7 @@ async function verifyViews(admin, other, page, company, route) {
   assert.deepEqual(saved.items[0].view.where, { amount: [-1.25, 10] });
   assert.equal(saved.items[0].view.density, "large");
   assert.deepEqual(saved.items[0].view.columns, ["amount", "name"]);
+  if (process.env.ADMIN_TEST_RECOVER_VIEWS === "1") await require("./view-recovery-browser")(page);
   await page.reload();
   await page.getByText(/共\s*12\s*条/).first().waitFor();
   const header = page.locator(".common-table__data .el-table__header-wrapper th");
