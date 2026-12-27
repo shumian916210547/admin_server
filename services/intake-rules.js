@@ -1,4 +1,5 @@
 "use strict";
+const { linked, unchanged, pair, evaluate, blank } = require("./dependent-rules");
 const { badRequest } = require("../lib/http-error");
 
 const excluded = new Set(["company", "organization", "objectId", "createdAt", "updatedAt", "ACL", "password", "authData", "sessionToken", "operation", "prototype", "constructor"]);
@@ -16,10 +17,11 @@ function columnsOf(fields) {
 
 /**
  * @param {string} text 表格单元格。 @param {string} type 真实标量类型。
+ * @param {boolean} [strict] 数字入账和新步长要求值可精确回读。旧阈值规则兼容既有数值语义。
  * @returns {string|number|boolean|null} 空白保留为空，数值与日期严格解析，非法值返回 undefined。无副作用。
  */
-function convert(text, type) {
-  if (typeof text !== "string" || text.length > 512 || text.includes("\u0000")) return undefined;
+function convert(text, type, strict = true) {
+  if (typeof text !== "string" || text.length > 512 || !text.isWellFormed() || text.includes("\u0000")) return undefined;
   const value = text.trim();
   if (!value) return null;
   if (type === "String") return value;
@@ -27,7 +29,7 @@ function convert(text, type) {
     if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value)) return undefined;
     const number = Number(value);
     if (Math.abs(number) > Number.MAX_SAFE_INTEGER || (number === 0 && /[1-9]/.test(value))) return undefined;
-    return number;
+    return !strict || unchanged(value, number) ? number : undefined;
   }
   if (type === "Boolean") {
     if (["是", "true", "1"].includes(value)) return true;
@@ -47,9 +49,15 @@ function checkRules(rules, columns) {
     const column = columns.find((item) => item.key === key);
     if (typeof key !== "string" || typeof kind !== "string") throw badRequest("请提供字段与规则类型");
     const target = key + "/" + kind;
-    if (!column || seen.has(target) || typeof value !== "string" || value.length > 160 || value.includes("\u0000")) throw badRequest("规则字段已变化、重复或参数过长，请重新配置");
+    if (!column || seen.has(target) || typeof value !== "string" || value.length > 160 || !value.isWellFormed() || value.includes("\u0000")) throw badRequest("规则字段已变化、重复或参数过长，请重新配置");
     seen.add(target);
-    const number = convert(value, "Number");
+    if (linked.has(kind)) return pair(rule, columns);
+    if (column.type === "Date" && kind === "weekday") return { key, kind, value: "" };
+    if (column.type === "String" && kind === "prefix" && value.trim() && !/[\x00-\x1f\x7f]/.test(value)) {
+      return { key, kind, value: value.trim() };
+    }
+    const number = convert(value, "Number", kind === "step");
+    if (column.type === "Number" && kind === "step" && number > 0) return { key, kind, value: value.trim() };
     if (kind === "required" || kind === "unique") return { key, kind, value: "" };
     if (column.type === "Number" && ["min", "max"].includes(kind) && Number.isFinite(number)) return { key, kind, value: value.trim() };
     if (column.type === "String" && kind === "length" && Number.isInteger(number) && number > 0 && number <= 512) return { key, kind, value: String(number) };
@@ -70,8 +78,8 @@ function inspect(rows, rules) {
     const seen = new Map();
     rows.forEach((row, index) => {
       const item = row[key];
-      const empty = item == null || (typeof item === "string" && !item.trim());
-      let reason;
+      const empty = blank(item);
+      let reason = evaluate({ key, kind, value }, row);
       if (empty && kind === "required") reason = "必填值缺失";
       if (!empty) {
         if (kind === "min" && item < Number(value)) reason = "低于最小值 " + value;
@@ -112,7 +120,9 @@ function validateBatch({ keys, cells }, columns, rules) {
       const value = convert(line[i], type);
       if (value === undefined) {
         invalid.add(index + 1 + "/" + key);
-        issues.push({ line: index + 1, key, reason: "类型或长度错误" });
+        const reason = type === "Number" && typeof line[i] === "string" && Number.isFinite(convert(line[i], type, false))
+          ? "数值转换会损失精度，请先修正" : "类型或长度错误";
+        issues.push({ line: index + 1, key, reason });
       }
       if (value != null) row[key] = value;
     });

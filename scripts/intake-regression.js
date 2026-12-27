@@ -49,3 +49,45 @@ assert.equal(result.resolved, 2);
 assert.equal(result.retained, 1);
 assert(!JSON.stringify(result).includes("甲"));
 console.log("PASS 单元格异常不重复提示缺失，变更阈值按同一问题比较，值不外发");
+
+const { referenced } = require("../services/dependent-rules");
+const more = columns.concat([{ key: "limit", type: "Number" }, { key: "start", type: "Date" }, { key: "vendor", type: "String" }]);
+const connected = checkRules([
+  { key: "name", kind: "requiredWith", value: "active" },
+  { key: "vendor", kind: "exclusive", value: "amount" },
+  { key: "vendor", kind: "different", value: "name" },
+  { key: "start", kind: "ceiling", value: "day" },
+  { key: "amount", kind: "ceiling", value: "limit" },
+  { key: "day", kind: "weekday" },
+  { key: "amount", kind: "step", value: "0.1" },
+  { key: "name", kind: "prefix", value: "A." },
+], more);
+assert.equal(referenced(connected).length, 7);
+assert.deepEqual(inspect([{ active: false, amount: 0, vendor: "id" }], connected).map((item) => item.key), ["name", "vendor"]);
+assert.deepEqual(inspect([{ name: "A.1", day: "2026-12-25", start: "2026-12-25", amount: 0.3, limit: 0.3 }], connected), []);
+assert.deepEqual(inspect([{ name: "A+1", vendor: "A+1", day: "2026-12-26", start: "2026-12-27",
+  amount: 0.35, limit: 0 }], connected).map((item) => item.key), ["vendor", "vendor", "start", "amount", "day", "amount", "name"]);
+for (const [kind, value] of [["requiredWith", "name"], ["different","amount"], ["exclusive","unknown"], ["ceiling","vendor"]]) {
+  assert.throws(() => checkRules([{ key: "name", kind, value }], more), { status: 400 });
+}
+const packageRules = bundle(connected, more);
+assert.equal(packageRules.fields.length, 7);
+const names = more.map((field) => "dest_" + field.key);
+const renamed = translate(packageRules, more.map((field, i) => ({ ...field, key: names[i] })), names);
+assert.equal(renamed[0].value, "dest_active");
+assert.equal(renamed.at(-1).value, "A.");
+assert.throws(() => translate({ ...packageRules, fields: packageRules.fields.filter((item) => item.key !== "limit") }, more, keys), { status: 400 });
+console.log("PASS 关联必填、互斥、异值、日期与数量上下文、周末、十进制整包和字面开头，移交映射不改常量");
+for (const raw of ["9007199254740990.5", "0.10000000000000001", "0." + "0".repeat(323) + "4"]) {
+  assert.equal(convert(raw, "Number"), undefined);
+}
+assert.equal(convert("+000.10000", "Number"), 0.1);
+assert.equal(convert("-0.30", "Number"), -0.3);
+assert.equal(convert("0." + "0".repeat(323) + "5", "Number"), 5e-324);
+assert.equal(convert("\ud800", "String"), undefined);
+console.log("PASS 不接受改变十进制值的导入，合法尾零、负数、最小正值准确，拒绝不完整文字");
+
+const legacy = [{ key: "amount", kind: "min", value: "0.10000000000000001" }];
+assert.deepEqual(checkRules(legacy, more), legacy);
+assert.throws(() => checkRules([{ ...legacy[0], kind: "step" }], more), { status: 400 });
+console.log("PASS 保留旧数值阈值规则可读性，拒绝新步长隐式进位");

@@ -754,7 +754,29 @@ async function verifyIntake(admin, other, reader, company) {
   const volume = Array.from({ length: 501 }, () => new Parse.Object(name).set({ name: "大量同值", amount: 7, company }));
   await Parse.Object.saveAll(volume, master);
   try {
-    const skew = await send(admin, "preview", { ...batch, cells: [["大量同值", "-5"], ["甲件", "0"], ["新单", "7"]] });
+    const count = Parse.Query.prototype.count;
+    const find = Parse.Query.prototype.find;
+    let totals = 0, reads = 0;
+    /** @param {Array} args 原始参数。 @returns {Promise} 只记录合成业务表总数查询，不替换结果。 */
+    Parse.Query.prototype.count = function (...args) {
+      if (this.className === name) totals++;
+      return count.apply(this, args);
+    };
+    /** @param {Array} args 原始参数。 @returns {Promise} 透传并计数，检查有界查询。 */
+    Parse.Query.prototype.find = function (...args) {
+      if (this.className === name) reads++;
+      return find.apply(this, args);
+    };
+    let skew;
+    try {
+      skew = await send(admin, "preview", { ...batch, cells: [["大量同值", "-5"], ["甲件", "0"], ["新单", "7"]] });
+    } finally {
+      Parse.Query.prototype.count = count;
+      Parse.Query.prototype.find = find;
+    }
+    assert.equal(totals, 0);
+    assert.equal(reads, 2);
+    console.log("PASS 501 同值混合三行预检，实际查重 find 2、额外 count 0");
     assert.deepEqual(skew.data.issues.map((item) => [item.line, item.reason]), [
       [1, "低于最小值 0"], [1, "当前授权范围内已有同值"], [2, "当前授权范围内已有同值"],
     ]);
@@ -795,6 +817,28 @@ async function verifyIntake(admin, other, reader, company) {
     assert.deepEqual(list.map((row) => row.source), ["restore", "import", "editor", "editor"]);
     assert.equal(list[0].restored_from, 1);
     assert.equal((await send(admin, "comparePolicy", { ...restore, revision: 4 })).data.changed, false);
+    const extra = { revision: 4, rules: [
+      { key: "amount", kind: "step", value: "0.1" }, { key: "name", kind: "prefix", value: "甲" },
+      { key: "name", kind: "requiredWith", value: "amount" },
+    ] };
+    assert.equal((await send(admin, "policy", { ...extra, rules: [{ key: "name", kind: "requiredWith", value: "company" }] })).status, 400);
+    assert.equal((await send(admin, "policy", extra)).status, 200);
+    const reviewed = await send(reader, "scan");
+    assert.equal(reviewed.status, 200);
+    assert(reviewed.data.issues.some((item) => item.reason === "不符合指定开头"));
+    const bad = await send(admin, "preview", { ...batch, cells: [["", "0"], ["乙", "0.31"], ["甲", "0.10000000000000001"]] });
+    assert.deepEqual(bad.data.issues.map((item) => item.reason).sort(),
+      ["填写 amount 时本列必填", "应为 0.1 的整数倍", "不符合指定开头", "数值转换会损失精度，请先修正"].sort());
+    assert.equal(bad.data.ticket, undefined);
+    const copied = (await send(admin, "exportPolicy")).data;
+    const compareCopy = { mode: "replace", origin: "import", revision: 5, file: copied, binding: copied.fields.map((item) => item.key) };
+    assert.equal((await send(admin, "comparePolicy", compareCopy)).data.changed, false);
+    const later = { ...restore, revision: 5 };
+    const prior = (await send(admin, "comparePolicy", later)).data;
+    const undo = (await send(admin, "applyPolicy", { ...later, fingerprint: prior.fingerprint })).data;
+    assert.deepEqual(undo.rules, file.rules);
+    assert.equal(undo.revision, 6);
+    console.log("PASS 扩展规则管理员保存、只读检查、禁止保留列、异常无预检票、导出回读和回退旧规则生成版本 6");
     console.log("PASS 规则历史、跨企/只读/CSRF、异名移交、预览篡改、并发提交和恢复生成新版本");
   }
   console.log("PASS 质量规则版本与授权行检查，映射复用、匿名/跨企/只读/CSRF、篡改、同票并发、真实批量事务和回执");

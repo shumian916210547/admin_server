@@ -1,5 +1,6 @@
 "use strict";
 const { badRequest } = require("../lib/http-error");
+const { linked, referenced } = require("./dependent-rules");
 const { checkRules } = require("./intake-rules");
 
 /** @param {object} record 规则或字段。 @param {string[]} allowed 必填键。 @returns {boolean} 不接受额外身份、控件或查询参数。 */
@@ -20,7 +21,8 @@ function normalize(rules, columns) {
 
 /** @param {object[]} rules 已验证规则。 @param {object[]} columns 仅可见可编辑标量。 @returns {object} 排除表名、人员标识和未引用字段的移交包。 */
 function bundle(rules, columns) {
-  const fields = columns.filter((field) => rules.some((rule) => rule.key === field.key)).map(({ key, type }) => ({ key, type }));
+  const keys = referenced(rules);
+  const fields = columns.filter((field) => keys.includes(field.key)).map(({ key, type }) => ({ key, type }));
   return { format: "admin-quality-v1", fields, rules: normalize(rules, columns) };
 }
 
@@ -31,17 +33,19 @@ function bundle(rules, columns) {
  */
 function translate(file, columns, binding) {
   if (!exact(file, ["format", "fields", "rules"]) || file.format !== "admin-quality-v1" ||
-    !Array.isArray(file.fields) || file.fields.length > 12 || !Array.isArray(file.rules) || file.rules.length > 12 ||
+    !Array.isArray(file.fields) || file.fields.length > 24 || !Array.isArray(file.rules) || file.rules.length > 12 ||
     !file.rules.every((rule) => exact(rule, ["key", "kind", "value"])) ||
     !file.fields.every((f) => exact(f, ["key", "type"]) && typeof f.key === "string" && /^[A-Za-z][A-Za-z0-9_]{0,127}$/.test(f.key) &&
-      ["String", "Number", "Date", "Boolean"].includes(f.type) && file.rules.some((rule) => rule.key === f.key)) ||
+      ["String", "Number", "Date", "Boolean"].includes(f.type) && referenced(file.rules).includes(f.key)) ||
     new Set(file.fields.map((f) => f.key)).size !== file.fields.length) throw badRequest("规则文件结构或字段引用无效");
   if (!Array.isArray(binding) || binding.length !== file.fields.length || new Set(binding).size !== binding.length ||
     binding.some((key, i) => !columns.some((field) => field.key === key && field.type === file.fields[i].type))) {
     throw badRequest("请为每个来源字段选择同类型且不重复的目标列");
   }
   const keys = new Map(file.fields.map((field, i) => [field.key, binding[i]]));
-  return normalize(file.rules, file.fields).map((rule) => ({ ...rule, key: keys.get(rule.key) }));
+  return normalize(file.rules, file.fields).map((rule) => ({
+    ...rule, key: keys.get(rule.key), value: linked.has(rule.kind) ? keys.get(rule.value) : rule.value,
+  }));
 }
 
 /** @param {object} rule 一条标准规则。 @returns {string} 每个字段最多一条同类型规则。 */
