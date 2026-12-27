@@ -2,8 +2,9 @@
 
 const Parse = require("parse/node");
 const { randomUUID, createHash } = require("node:crypto");
-const { badRequest, forbidden, HttpError } = require("../lib/http-error");
-const { pool, preferences, conflict } = require("./workspace-db.service");
+const { badRequest, HttpError } = require("../lib/http-error");
+const { savePolicy, transferPolicy } = require("./policy.service");
+const { pool, preferences } = require("./workspace-db.service");
 const { resolveAccessibleOrganizationIds } = require("./organization.service");
 const { businessFields, authorizeAction, applyOrganizationWriteScope, isOrganizationScopedClass,
   sanitizeAttributes, queryRecords, pointer, master, setAttributes } = require("./parse-data.service");
@@ -14,33 +15,6 @@ const { analyze } = require("./analysis.service");
 async function execute(sql, args) {
   try { return (await pool.query(sql, args)).rows; }
   catch { throw new HttpError(503, "INTAKE_STORAGE", "导入工作区不可用，请检查迁移与数据库"); }
-}
-
-/**
- * @param {object} auth 已认证会话。 @param {string} name 已授权的业务表。 @param {object[]} columns 真实列。
- * @param {object} change 可选的管理员规则替换，携带 revision。 @returns {Promise<object>} 企业规则快照，乐观冲突 409。
- */
-async function policy(auth, name, columns, change) {
-  const args = [auth.companyId, name];
-  if (!change) {
-    return (await execute("SELECT revision,rules FROM admin_workspace.quality_policy WHERE company_id=$1 AND class_name=$2", args))[0] ||
-      { revision: 0, rules: [] };
-  }
-  if (!auth.isAdmin) throw forbidden();
-  const rules = checkRules(change.rules, columns);
-  for (const item of rules.filter((rule) => rule.kind === "min")) {
-    const max = rules.find((rule) => rule.kind === "max" && rule.key === item.key);
-    if (max && Number(max.value) < Number(item.value)) throw badRequest("最小值不能超过最大值");
-  }
-  if (!Number.isSafeInteger(change.revision) || change.revision < 0) throw badRequest("无效版本");
-  args.push(JSON.stringify(rules));
-  const sql = change.revision === 0 ?
-    "INSERT INTO admin_workspace.quality_policy(company_id,class_name,rules,revision) VALUES($1,$2,$3,1) ON CONFLICT DO NOTHING" :
-    "UPDATE admin_workspace.quality_policy SET rules=$3, revision=revision+1, changed_at=now() WHERE company_id=$1 AND class_name=$2 AND revision=$4";
-  if (change.revision) args.push(change.revision);
-  const [result] = await execute(sql + " RETURNING revision,rules", args);
-  if (!result) throw conflict();
-  return result;
 }
 
 /** @param {object} auth 有查询与新增授权的会话。 @returns {Promise<object[]>} 可写且启用的本企业组织，不能截断。 */
@@ -150,8 +124,12 @@ async function intake(auth, body) {
   const { className: name, action } = body || {};
   const fields = await businessFields(auth, name);
   const columns = columnsOf(fields);
-  if (action === "policy") return policy(auth, name, columns, body);
-  const current = await policy(auth, name, columns);
+  if (action === "policy") return savePolicy({ auth, name, columns }, body);
+  const current = (await execute("SELECT revision,rules FROM admin_workspace.quality_policy WHERE company_id=$1 AND class_name=$2",
+    [auth.companyId, name]))[0] || { revision: 0, rules: [] };
+  if (["historyList", "exportPolicy", "comparePolicy", "applyPolicy"].includes(action)) {
+    return transferPolicy({ auth, name, columns, current }, body);
+  }
   // company 只能由会话补齐，organization 由本入口严格校验，不作为原始单元格。
   const incompatible = Object.entries(fields).some(([key, field]) =>
     !["company", "organization", "objectId", "createdAt", "updatedAt"].includes(key) &&

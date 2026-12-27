@@ -265,6 +265,39 @@ module.exports = async function firstUse(browser) {
       await click(button("保存企业规则", panel));
       await approve();
       await panel.getByText(/企业规则版本 1/).waitFor();
+      if (process.env.ADMIN_TEST_POLICY === "1") {
+        const confirmSave = () => click(page.locator(".el-message-box").getByRole("button", { name: "保存新版本" }));
+        await click(button("版本与移交", panel));
+        const exported = page.waitForEvent("download");
+        await click(button("导出规则包", panel));
+        const source = JSON.parse(await fs.readFile(await (await exported).path(), "utf8"));
+        assert.deepEqual(source.fields, [{ key: "stock", type: "Number" }]);
+        assert.deepEqual(Object.keys(source).sort(), ["fields", "format", "rules"]);
+        const input = panel.getByLabel("读取规则包");
+        await input.setInputFiles({ name: "rules.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(source)) });
+        await click(button("比较规则包", panel));
+        await panel.getByText(/规则相同/).waitFor();
+        source.rules[0].value = "6";
+        source.fields[0].key = source.rules[0].key = "quantity";
+        await input.setInputFiles({ name: "rules.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(source)) });
+        await panel.getByLabel("对应quantity").selectOption("stock");
+        await click(button("比较规则包", panel));
+        await panel.getByText(/1 → 6/).waitFor();
+        assert(await panel.locator(".policy").evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+        if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `policy-${width}.png`) });
+        await click(button("应用规则包", panel));
+        await confirmSave();
+        await panel.getByText(/当前版本 2/).waitFor();
+        await click(button("查看版本历史", panel));
+        await click(button("对比版本 1", panel));
+        await panel.getByText(/6 → 1/).waitFor();
+        await click(button("恢复为新版本", panel));
+        await confirmSave();
+        await panel.getByText(/当前版本 3/).waitFor();
+        await click(button("企业规则", panel));
+        assert.equal(await panel.getByLabel("规则参数").inputValue(), "1");
+        console.log("PASS 实际下载再读、无变化、异名字段映射、规则差异、确认移交与恢复");
+      }
       await click(button("质量检查", panel));
       await click(button("检查当前查询", panel));
       await panel.getByText(/检查 3 条，发现 1 项问题/).waitFor();
@@ -425,6 +458,7 @@ module.exports = async function firstUse(browser) {
       assert.equal(await button("批量新增", panel).count(), 0);
       await click(button("企业规则", panel));
       assert.equal(await button("保存企业规则", panel).count(), 0);
+      assert.equal(await button("版本与移交", panel).count(), 0);
       await press("Escape");
       await panel.waitFor({ state: "hidden" });
     }

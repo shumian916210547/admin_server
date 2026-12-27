@@ -546,6 +546,38 @@ async function verifyIntake(admin, other, reader) {
   const changed = await send(admin, "map", { headers: ["名称", "库存"], keys: batch.keys, revision: 0 });
   assert.equal(changed.status, 200);
   assert.deepEqual((await send(admin, "options")).data.mapping.content.keys, batch.keys);
+  if (process.env.ADMIN_TEST_POLICY === "1") {
+    for (const action of ["historyList", "exportPolicy", "comparePolicy", "applyPolicy"]) {
+      assert.equal((await send(reader, action)).status, 403);
+      assert.equal((await send(other, action)).status, 404);
+      assert.equal((await send(admin, action, {}, false)).status, 403);
+    }
+    const file = (await send(admin, "exportPolicy")).data;
+    assert.deepEqual(Object.keys(file).sort(), ["fields", "format", "rules"]);
+    assert.equal(file.format, "admin-quality-v1");
+    assert.equal((await send(admin, "historyList")).data.items.length, 2);
+    const source = { format: file.format, fields: [{ key: "inventory", type: "Number" }], rules: [{ key: "inventory", kind: "min", value: "2" }] };
+    const patch = { revision: 2, mode: "overlay", origin: "import", file: source, binding: ["amount"] };
+    assert.equal((await send(admin, "comparePolicy", { ...patch, binding: ["name"] })).status, 400);
+    assert.equal((await send(admin, "comparePolicy", { ...patch, file: { ...source, companyId: "x" } })).status, 400);
+    const preview = (await send(admin, "comparePolicy", patch)).data;
+    assert.equal(preview.changes.find((item) => item.key === "amount").action, "update");
+    assert.equal(preview.changes.find((item) => item.key === "name").action, "keep");
+    assert.equal((await send(admin, "applyPolicy", { ...patch, mode: "replace", fingerprint: preview.fingerprint })).status, 409);
+    const pair = await Promise.all([1, 2].map(() => send(admin, "applyPolicy", { ...patch, fingerprint: preview.fingerprint })));
+    assert.deepEqual(pair.map((res) => res.status).sort(), [200, 409]);
+    const restore = { revision: 3, mode: "replace", origin: "restore", version: 1 };
+    const result = await send(admin, "comparePolicy", restore);
+    assert.equal(result.status, 200);
+    const restored = await send(admin, "applyPolicy", { ...restore, fingerprint: result.data.fingerprint });
+    assert.equal(restored.data.revision, 4);
+    assert.deepEqual(restored.data.rules, file.rules);
+    const list = (await send(admin, "historyList")).data.items;
+    assert.deepEqual(list.map((row) => row.source), ["restore", "import", "editor", "editor"]);
+    assert.equal(list[0].restored_from, 1);
+    assert.equal((await send(admin, "comparePolicy", { ...restore, revision: 4 })).data.changed, false);
+    console.log("PASS 规则历史、跨企/只读/CSRF、异名移交、预览篡改、并发提交和恢复生成新版本");
+  }
   console.log("PASS 质量规则版本与授权行检查，映射复用、匿名/跨企/只读/CSRF、篡改、同票并发、真实批量事务和回执");
 }
 
@@ -1003,7 +1035,24 @@ async function main() {
     await listen(parseServer.server, internalPort);
     await run(process.execPath, ["scripts/seed-initial-data.js"], "隔离数据初始化");
     await run(process.execPath, ["scripts/migrate-collab.js"], "隔离协同迁移");
+    if (process.env.ADMIN_TEST_POLICY === "1") {
+      // 仅在上面刚创建的临时数据库建立上一版工作区，保留一条无身份的合成旧规则。
+      const { pool } = require("../services/workspace-db.service");
+      for (const file of ["001_preferences", "002_intake"]) {
+        await pool.query(await fs.readFile(path.join(root, "migrations/workspace", file + ".sql"), "utf8"));
+      }
+      await pool.query("INSERT INTO admin_workspace.quality_policy(company_id,class_name,revision,rules) VALUES ($1,$2,7,$3)",
+        ["legacy-test", "OldLedger", JSON.stringify([{ key: "stock", kind: "min", value: "1" }])]);
+      assert(process.env.npm_execpath, "请从 npm run test:integration 运行迁移验收");
+      await run(process.execPath, [process.env.npm_execpath, "run", "migrate:workspace"], "执行 npm run migrate:workspace");
+    }
     await run(process.execPath, ["scripts/migrate-workspace.js"], "个人工作区迁移");
+    if (process.env.ADMIN_TEST_POLICY === "1") {
+      const { pool } = require("../services/workspace-db.service");
+      const legacy = await pool.query("SELECT revision,source,fields,actor,rules FROM admin_workspace.policy_history WHERE company_id=$1", ["legacy-test"]);
+      assert.deepEqual(legacy.rows, [{ revision: 7, source: "legacy", fields: null, actor: null, rules: [{ key: "stock", kind: "min", value: "1" }] }]);
+      console.log("PASS 旧工作区实际 npm 迁移与重复执行，保留当前版本且不补造操作人和类型");
+    }
     await run(process.execPath, ["scripts/migrate-camera.js"], "隔离视频迁移");
     await listen(http.createServer(require("../app-factory").createPublicApp()), publicPort);
     console.log("PASS 独立 PostgreSQL/Parse/BFF 启动与首次初始化，现有环境未改动");
