@@ -136,6 +136,9 @@ async function intake(auth, body) {
   if (action === "policy") return savePolicy({ auth, name, columns }, body);
   const current = (await execute("SELECT revision,rules FROM admin_workspace.quality_policy WHERE company_id=$1 AND class_name=$2",
     [auth.companyId, name]))[0] || { revision: 0, rules: [] };
+  if (["formPlan", "formCheck"].includes(action)) {
+    return require("./form-quality").formQuality({ auth, name, columns, current }, body);
+  }
   if (["historyList", "exportPolicy", "comparePolicy", "applyPolicy"].includes(action)) {
     return transferPolicy({ auth, name, columns, current }, body);
   }

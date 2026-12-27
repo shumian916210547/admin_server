@@ -11,7 +11,8 @@ const supported = ["Number", "String", "Boolean", "Date"];
  */
 function columnsOf(fields) {
   return Object.entries(fields).filter(([key, field]) => /^[A-Za-z][A-Za-z0-9_]*$/.test(key) &&
-    !excluded.has(key) && supported.includes(field.type) && field.isTable && field.editComponent)
+    !excluded.has(key) && supported.includes(field.type) && field.isTable && field.editComponent &&
+    !["ElInputPassword", "ElUpload", "RichTextEditor"].includes(field.editComponent) && !field.componentOption?.disabled)
     .map(([key, field]) => ({ key, type: field.type, label: String(field.chineseName || key).slice(0, 80), required: field.required === true }));
 }
 
