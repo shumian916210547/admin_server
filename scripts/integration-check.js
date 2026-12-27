@@ -323,6 +323,7 @@ async function verifyMemberReview(admin, foreign, page) {
   await page.setViewportSize({ width: 1440, height: 1000 });
   console.log("PASS 真实成员页面选择组织、分类下钻、姓名检索和窄屏重置");
   await require("./member-directory-browser")({ admin, foreign, member, page, api, prefix, rootOrg, subOrg, role });
+  await require("./member-edit-browser")({ admin, foreign, member, page, api, id: assigned.objectId });
 }
 
 /**
