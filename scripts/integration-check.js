@@ -359,7 +359,7 @@ async function verifyDynamicQuery(admin, other, page) {
     assert.equal((await api(admin, endpoint, { method: "POST", csrf: false, body })).status, 403);
     assert.equal((await api(other, endpoint, { method: "POST", body })).status, 404);
     assert.equal((await api(admin, endpoint, { method: "POST", body: { ...body, className: "_User" } })).status, 403);
-    for (const bad of [{ columns: ["amount", "amount"] }, { columns: ["company"] }, { includeAll: true }, { skip: 1 },
+    for (const bad of [{ countOnly: true }, { columns: ["amount", "amount"] }, { columns: ["company"] }, { includeAll: true }, { skip: 1 },
       { filters: [{ field: "company", operator: "equalTo", value: "foreign" }] },
       { filters: [{ field: "name", operator: "equalTo", value: { invalid: true } }] }]) {
       assert.equal((await api(admin, endpoint, { method: "POST", body: { ...body, ...bad } })).status, 400);
@@ -455,6 +455,80 @@ async function verifyDynamicQuery(admin, other, page) {
     } });
     assert.equal(excessive.status, 422);
     assert.equal(excessive.code, "ANALYSIS_BYTES");
+    if (process.env.ADMIN_TEST_METRICS === "1") {
+      // 单独运行 ANALYSIS 与 METRICS，保留每人每分钟 30 次的真实生产限流。
+      const send = (client, action, values = {}, csrf = true) => api(client, "/api/boards", {
+        method: "POST", csrf, body: { className, ...values, action },
+      });
+      const view = { columns: ["name", "amount"], pageSize: 10, density: "small", exact: { name: true },
+        where: { name: "核对容量" }, sort: null };
+      const card = { revision: 0, label: "样本行数", kind: "count", key: "amount", view, low: 0, high: 500 };
+      assert.equal((await send(admin, "preview", card, false)).status, 403);
+      assert.equal((await send(other, "preview", card)).status, 404);
+      assert.equal((await send(admin, "preview", { ...card, key: "company" })).status, 400);
+      const counters = { find: 0, count: 0 };
+      const original = {};
+      for (const key of Object.keys(counters)) {
+        original[key] = Parse.Query.prototype[key];
+        Parse.Query.prototype[key] = function (...args) {
+          if (this.className === className) counters[key]++;
+          return original[key].apply(this, args);
+        };
+      }
+      try {
+        const trial = (await send(admin, "preview", card)).data;
+        assert.equal(trial.result.value, 501);
+        assert.equal(trial.result.state, "high");
+        assert.deepEqual(counters, { find: 0, count: 1 });
+        assert(!JSON.stringify(trial).includes("核对容量"));
+        assert.equal((await send(admin, "metrics")).data.items.length, 0);
+        assert.equal((await send(admin, "add", card)).status, 200);
+        for (const [index, kind] of ["sum", "maximum"].entries()) {
+          assert.equal((await send(admin, "add", { ...card, kind, revision: index+1, label: kind })).status, 200);
+        }
+        const read = (await send(admin, "measure")).data;
+        assert.equal(read.items[0].result.value, 501);
+        assert(read.items.slice(1).every((row) => row.error.includes("500") && !row.result));
+        assert.deepEqual(counters, { find: 1, count: 3 });
+        console.log("PASS 行数试算 501 项只发 count 1 次、find 0 次，不存储。两张数值卡明确超限，合计 find 1 次");
+        const target = { ...card, revision: 3, id: read.items[1].id, label: "阈值比对", kind: "sum",
+          view: { ...view, where: { name: "订单甲" } } };
+        assert.equal((await send(admin, "amend", { ...target, id: "invalid" })).status, 404);
+        assert.equal((await send(admin, "amend", { ...target, label: "maximum" })).status, 400);
+        const race = await Promise.all([send(admin, "amend", target), send(admin, "amend", target)]);
+        assert.deepEqual(race.map((v) => v.status).sort(), [200, 409]);
+        assert.equal((await send(admin, "detail", target)).status, 409);
+        const current = { id: target.id, revision: 4 };
+        const item = (await send(admin, "inspect", current)).data;
+        assert.equal(item.items.length, 1);
+        assert.equal(item.items[0].id, target.id);
+        assert.equal(item.items[0].result.value, 11);
+        assert.equal((await send(admin, "first", current)).status, 200);
+        assert.equal((await send(admin, "first", current)).status, 409);
+        const list = (await send(admin, "metrics")).data.items;
+        assert.equal(list[0].id, current.id);
+        assert.equal(list[0].result, undefined);
+        assert.equal((await send(admin, "detail", { ...current, revision: 5 })).data.items.length, 1);
+        assert.equal((await send(admin, "preview", { ...card, view: { ...view, where: { amount: 501 }, exact: {} },
+          key: "name", revision: 5 })).data.result.value, 60);
+        console.log("PASS 更新保留标识、不同名限制、同版本竞争、旧详情拒绝、次序持久化、单项实读及超 1 MiB 文本的计数");
+        // 一次性数据库模拟旧列类型，仅改本账号本表的指标元数据，不改动 Parse schema。
+        const owner = (await api(admin, "/api/auth/session")).data.user.objectId;
+        const patch = await require("../services/workspace-db.service").pool.query(
+          `UPDATE admin_workspace.preferences SET content=jsonb_set(content,'{items,0,types,amount}','"String"'::jsonb),
+             revision=revision+1 WHERE company_id=$1 AND user_id=$2 AND scope=$3 AND revision=5`,
+          [company.id, owner, "metrics:" + className]);
+        assert.equal(patch.rowCount, 1);
+        const stale = (await send(admin, "metrics")).data.items[0];
+        assert(stale.stale && !stale.definition && !stale.view);
+        assert.equal((await send(admin, "inspect", { ...current, revision: 6 })).status, 409);
+        assert.equal((await send(admin, "amend", { ...target, revision: 6 })).status, 200);
+        const repaired = (await send(admin, "detail", { ...current, revision: 7 })).data.items[0];
+        assert.equal(repaired.id, current.id);
+        assert.equal(repaired.definition.key, "amount");
+        console.log("PASS 指标旧类型失效隐藏定义、按原标识修复，旧项无法单独取数");
+      } finally { Object.assign(Parse.Query.prototype, original); }
+    }
     console.log("PASS 真实 500 条完整核对与 501 条、超过 1 MiB 拒绝截断");
   }
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");

@@ -7,7 +7,7 @@ const { pool, preferences, conflict } = require("./workspace-db.service");
 const { master, pointer, objectId, authorizeAction, businessFields } = require("./parse-data.service");
 const { validateView } = require("./table-views.service");
 const { analyze } = require("./analysis.service");
-const { label, filters, metric, evaluate } = require("./board-rules");
+const { label, filters, metric, evaluate, evaluateCount } = require("./board-rules");
 
 /** @param {object} auth 已认证上下文。 @param {string} name 业务表。 @returns {Promise<object>} 唯一动态路由，歧义拒绝共享；不改变个人视图。 */
 async function page(auth, name) {
@@ -174,50 +174,71 @@ async function shared({ auth, name, fields }, data) {
 }
 
 /**
- * @param {object} ctx 已鉴权上下文。 @param {object} data 本人指标配置、删除或读取。
- * @returns {Promise<object>} 至多六张卡片。只在主动检查时读取当时授权数据，按项处理超限，失败不伪造读数。
+ * @param {object} ctx 身份及表字段。 @param {object} item 已复验的指标定义。 @param {Map} queries 单个请求内的查询。
+ * @returns {Promise<object>} 同一投影和条件在一次检查中复用快照，包括失败。计数不拉取业务行。保留其他统计的 500 行与字节限制。
  */
-async function monitors({ auth, name, fields }, data) {
+async function readMetric({ auth, name, fields }, { view, definition }, queries) {
+  const countOnly = definition.kind === "count";
+  const query = { className: name, columns: [definition.key], filters: filters(view, fields) };
+  const key = JSON.stringify([countOnly, definition.key, query.filters]);
+  if (!queries.has(key)) queries.set(key, analyze(auth, query, { countOnly }));
+  const value = await queries.get(key);
+  const result = countOnly ? evaluateCount(definition, value.count) : evaluate(definition, value.rows);
+  return { ...result, at: value.checkedAt };
+}
+
+/**
+ * @param {object} ctx 已鉴权上下文。 @param {object} data 本人指标操作。
+ * @returns {Promise<object>} 沿用六张卡片和相同存储形状。试算不持久化。原位更新、次序、单项检查与钻取必须匹配当前版本。
+ */
+async function monitors(ctx, data) {
+  const { auth, name, fields } = ctx;
   const scope = "metrics:" + name;
   const saved = await preferences(auth, scope);
-  let items = saved.content.items || [];
-  if (data.action === "add" || data.action === "remove") {
-    if (data.revision !== saved.revision) throw conflict();
-    if (data.action === "remove") {
-      if (!items.some((row) => row.id === data.id)) throw notFound();
-      items = items.filter((row) => row.id !== data.id);
+  const items = saved.content.items || [];
+  const { action, id } = data;
+  const index = items.findIndex((item) => item.id === id);
+  if (!["metrics", "measure"].includes(action) && data.revision !== saved.revision) throw conflict();
+  if (["remove", "amend", "first", "inspect", "detail"].includes(action) && index < 0) throw notFound();
+  if (["add", "remove", "amend", "preview", "first"].includes(action)) {
+    if (action === "remove") items.splice(index, 1);
+    else if (action === "first") {
+      if (index === 0) throw badRequest("已位于最前");
+      items.unshift(...items.splice(index, 1));
     } else {
-      const title = label(data.label);
-      if (items.length >= 6 || items.some((row) => row.label === title)) throw badRequest("每张表最多六个指标，名称不能重复");
       const item = snapshot(data.view, fields);
       const definition = metric(data, fields, item.view);
-      items.push({ ...item, id: randomUUID(), label: title, definition });
+      if (action === "preview") return { result: await readMetric(ctx, { ...item, definition }, new Map()) };
+      const title = label(data.label);
+      const amend = action === "amend";
+      if ((!amend && items.length >= 6) || items.some((row, pos) => (!amend || pos !== index) && row.label === title)) {
+        throw badRequest("每张表最多六个指标，名称不能重复");
+      }
+      items[amend ? index : items.length] = { ...item, id: amend ? id : randomUUID(), label: title, definition };
     }
     const updated = await preferences(auth, scope, { revision: saved.revision, content: { items } });
     return { revision: updated.revision };
   }
-  const result = [];
-  // 仅在本次请求内共享完全相同的投影和条件，禁止跨请求、跨用户复用读数。
-  const queries = new Map();
-  for (const item of items) {
+  const result = [], queries = new Map();
+  const single = action === "inspect" || action === "detail";
+  for (const item of single ? [items[index]] : items) {
     const { id, label, definition, view } = item;
-    if (!current(item, fields)) { result.push({ id, label, stale: true }); continue; }
+    if (!current(item, fields)) {
+      if (single) throw conflict();
+      result.push({ id, label, stale: true });
+      continue;
+    }
     const entry = { id, label, definition, view };
-    if (data.action === "measure") {
-      try {
-        const query = { className: name, columns: [definition.key], filters: filters(view, fields) };
-        const key = JSON.stringify(query);
-        if (!queries.has(key)) queries.set(key, await analyze(auth, query));
-        const value = queries.get(key);
-        entry.result = { ...evaluate(definition, value.rows), at: value.checkedAt };
-      } catch (error) {
+    if (action === "measure" || action === "inspect") {
+      try { entry.result = await readMetric(ctx, item, queries); }
+      catch (error) {
         if (![400, 422].includes(error.status)) throw error;
         entry.error = error.message;
       }
     }
     result.push(entry);
   }
-  return { revision: saved.revision, items: result };
+  return { revision: saved.revision, items: result, metricTools: true };
 }
 
 /** @param {object} auth 登录上下文。 @param {object} body 操作体与 className。 @returns {Promise<object>} 每次检查当前查询权，工作区之外不写数据。 */
@@ -227,7 +248,7 @@ async function boards(auth, body) {
   if (action === "retire") return retire(ctx, body.ids);
   if (["catalog", "resolve"].includes(action)) return catalog(ctx, body);
   if (["shared", "publish", "withdraw", "replace"].includes(action)) return shared(ctx, body);
-  if (["add", "remove", "metrics", "measure"].includes(action)) return monitors(ctx, body);
+  if (["add", "remove", "metrics", "measure", "preview", "amend", "inspect", "detail", "first"].includes(action)) return monitors(ctx, body);
   throw badRequest("未知操作");
 }
 module.exports = { boards };

@@ -24,10 +24,11 @@ function scalar(value, type) {
 
 /**
  * @param {object} auth 认证中间件上下文。 @param {object} input 业务表名、当前展示列、已提交筛选和排序。
+ * @param {{countOnly?:boolean}} [options] 行数卡只读授权总量，不返回原行。公开核对接口不提供此选项。
  * @returns {Promise<object>} 单次查询内至多 500 行、24 列的可见值，无对象 ID 或指针，无持久化。
  * @throws {HttpError} 继承查询权限和租户/组织边界，非法条件 400，容量或计数变化 422。
  */
-async function analyze(auth, input) {
+async function analyze(auth, input, options = {}) {
   const { className, columns, filters = [], sort } = input || {};
   const fields = await businessFields(auth, className);
   const allowed = new Set(Object.keys(fields).filter((key) =>
@@ -50,7 +51,8 @@ async function analyze(auth, input) {
     throw badRequest("无法核对该排序字段");
   }
   const order = sort === undefined ? { descending: "createdAt,objectId" } : { sort };
-  const result = await queryRecords(auth, { className, filters: checked, ...order, limit: 500, select: columns });
+  const result = await queryRecords(auth, { className, filters: checked, ...order, limit: 500, select: columns }, { countOnly: options.countOnly });
+  if (options.countOnly === true) return { count: result.count, checkedAt: new Date().toISOString() };
   if (result.count > 500 || result.count !== result.data.length) {
     throw new HttpError(422, "ANALYSIS_LIMIT", "超过 500 条或查询期间数量变化，请收窄条件后重试");
   }
