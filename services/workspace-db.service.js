@@ -26,9 +26,10 @@ function conflict() {
  * @param {{companyId:string,userId:string}} auth 必填，来自 authenticate。
  * @param {string} scope 必填，调用方构造的业务范围，不接收客户端指定的身份。
  * @param {{revision:number,content:object}} [change] 省略时只读，否则原子比较更新。
+ * @param {import("pg").PoolClient|import("pg").Pool} [db] 已授权的内部事务连接或共享连接池，不接受请求参数。
  * @returns {Promise<{revision:number,content:object}>} 最新快照。并发写入返回 409，迁移缺失或数据库故障返回 503。
  */
-async function preferences(auth, scope, change) {
+async function preferences(auth, scope, change, db = pool) {
   const args = [auth.companyId, auth.userId, scope];
   const where = "company_id=$1 AND user_id=$2 AND scope=$3";
   let sql = `SELECT revision, content FROM admin_workspace.preferences WHERE ${where}`;
@@ -44,7 +45,7 @@ async function preferences(auth, scope, change) {
     }
   }
   try {
-    const { rows } = await pool.query(sql, args);
+    const { rows } = await db.query(sql, args);
     if (change && !rows.length) throw conflict();
     return rows[0] || { revision: 0, content: {} };
   } catch (error) {

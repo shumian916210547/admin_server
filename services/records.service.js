@@ -15,11 +15,12 @@ async function visible(ctx, ids) {
   const scoped = await isOrganizationScopedClass(name);
   const keys = ["updatedAt", ...columns.map((item) => item.key)];
   if (scoped) keys.push("organization");
-  const result = await queryRecords(auth, { className: name, select: keys, limit: 60,
-    filters: [{ field: "objectId", operator: "containedIn", value: [...new Set(ids)] }] }, { count: false });
+  const selected = new Set(ids);
+  const result = await queryRecords(auth, { className: name, select: keys, limit: selected.size,
+    filters: [{ field: "objectId", operator: "containedIn", value: [...selected] }] }, { count: false });
   const rows = new Map();
   for (const row of result.data) {
-    if (!ids.includes(row.objectId) || !row.updatedAt) continue;
+    if (!selected.has(row.objectId) || !row.updatedAt) continue;
     const org = scoped ? objectId(row.organization) : "unscoped";
     if (scoped && !org) continue;
     const values = columns.map(({ key, type }) => {
@@ -177,9 +178,15 @@ async function records(auth, body) {
   const ctx = { auth, name, columns };
   if (["folder", "pin", "unpin", "move", "seen", "capture", "plan", "finish", "resume", "regroup", "acknowledge", "clean"].includes(action)) return folder(ctx, body);
   if (["policy", "toggle"].includes(action)) return threads(ctx, body);
-  if (!["discussion", "post", "redact", "resolve", "reopen"].includes(action)) throw badRequest("未知操作");
+  if (action === "digest") {
+    if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > 100 ||
+        new Set(body.ids).size !== body.ids.length) throw badRequest("请选择本页 1 到 100 条不同记录");
+    const sources = await visible({ ...ctx, columns: [] }, body.ids.map(identifier));
+    return threads(ctx, body, sources);
+  }
+  if (!["readThread", "unreadThread", "discussion", "post", "redact", "resolve", "reopen"].includes(action)) throw badRequest("未知操作");
   const id = identifier(body.rowId);
-  const row = (await visible(ctx, [id])).get(id);
+  const row = (await visible({ ...ctx, columns: [] }, [id])).get(id);
   if (!row) throw notFound("记录已不可用");
   return threads(ctx, body, row);
 }
