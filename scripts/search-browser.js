@@ -1,0 +1,105 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+
+/**
+ * @param {object} ui 首用场景真实台账、隔离管理员、宽度和 Playwright 助手。
+ * @returns {Promise<void>} 从业务页保存重读精确清单、下载、撤回输入和查日期，重置后不留下额外行。断言失败退出。
+ */
+module.exports = async function searchBrowser({ page, width, button, dialog, click, fill, press }) {
+  const filters = page.locator(".common-table__filters");
+  const name = filters.getByPlaceholder("请输入名称", { exact: true });
+  const rows = page.locator(".common-table__data .el-table__row");
+  const helper = page.getByRole("button", { name: /^检索助手/ });
+  const query = button("查询", filters);
+  const reset = button("重置", filters);
+  /** @param {number} size 行数。 @returns {Promise<void>} 校验目标数量且没有多余行。 */
+  async function expectSize(size) {
+    await page.getByText(new RegExp("共\\s*" + size + "\\s*条")).first().waitFor();
+    assert.equal(await rows.count(), size);
+  }
+  await fill(name, "垫片");
+  await press("Enter");
+  await expectSize(1);
+  await click(filters.getByText("清单", { exact: true }).first());
+  const list = filters.locator("textarea").first();
+  await fill(list, "垫片\n支架\n垫片\n\n");
+  await click(query);
+  await expectSize(2);
+  await rows.filter({ hasText: "支架" }).waitFor();
+  await click(button("导出", filters));
+  await dialog().getByText("本次查询全部页", { exact: true }).click();
+  await dialog().getByText(/已加载 2 条/).waitFor();
+  await dialog().locator(".el-table__header-wrapper .el-checkbox").first().click();
+  const download = page.waitForEvent("download");
+  await click(button("确认", dialog()));
+  const csv = await fs.readFile(await (await download).path(), "utf8");
+  assert(csv.includes("支架") && csv.includes("垫片") && !csv.includes("螺母"));
+  await dialog().waitFor({ state: "hidden" });
+  await click(page.getByRole("button", { name: /^个人视图（/ }));
+  await fill(dialog().getByPlaceholder(/视图名称/), "领料清单");
+  await click(button("保存新视图", dialog()));
+  await dialog().getByText("领料清单", { exact: true }).waitFor();
+  await press("Escape");
+  await dialog().waitFor({ state: "hidden" });
+  await click(reset);
+  await expectSize(3);
+  await click(button("领料清单"));
+  await expectSize(2);
+  const expand = page.getByRole("button", { name: /^展开筛选/ });
+  if (await expand.isVisible()) await click(expand);
+  assert.equal(await list.inputValue(), "垫片\n支架");
+  await fill(list, "未查询");
+  await click(helper);
+  await dialog().getByText(/有未查询的输入/).waitFor();
+  await click(button("撤销未查询的输入", dialog()));
+  await dialog().waitFor({ state: "hidden" });
+  assert.equal(await list.inputValue(), "垫片\n支架");
+  console.log("PASS 回车检索、逐行去重、只导出两条、个人视图恢复清单和撤销未查询输入");
+  await click(helper);
+  await dialog().getByLabel("取值字段").selectOption("stock");
+  await dialog().getByLabel("本页取值").selectOption({ label: "0" });
+  await click(button("带入精确值", dialog()));
+  await dialog().waitFor({ state: "hidden" });
+  await click(query);
+  await expectSize(1);
+  await rows.filter({ hasText: "垫片" }).waitFor();
+  await click(helper);
+  await click(button("移除条件名称", dialog()));
+  await dialog().waitFor({ state: "hidden" });
+  assert.equal(await name.inputValue(), "");
+  assert.equal(await filters.getByPlaceholder("请输入库存", { exact: true }).inputValue(), "0");
+  await click(reset);
+  await expectSize(3);
+  await click(filters.getByText("按日", { exact: true }).first());
+  await filters.getByLabel("更新日期时间段").selectOption("week");
+  await fill(filters.getByLabel("更新日期起始日"), "2026-12-25");
+  await fill(filters.getByLabel("更新日期截止日"), "2026-12-25");
+  await click(query);
+  await expectSize(0);
+  await fill(filters.getByLabel("更新日期截止日"), "");
+  await click(query);
+  await page.getByText("请同时填写有效的开始日期和结束日期").waitFor();
+  await expectSize(0);
+  await fill(filters.getByLabel("更新日期截止日"), "2026-12-26");
+  await click(query);
+  await expectSize(3);
+  assert.equal(await page.getByText("数据加载失败", { exact: true }).count(), 0);
+  await click(helper);
+  assert(await dialog().locator(".trail").evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+  if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `search-${width}.png`) });
+  const match = dialog().locator("article").filter({ hasText: "库存" }).first();
+  await click(button("重新查询", match));
+  await expectSize(1);
+  await rows.filter({ hasText: "垫片" }).waitFor();
+  await click(helper);
+  await click(button("清除历史", dialog()));
+  await dialog().getByText("暂无查询历史").waitFor();
+  await press("Escape");
+  await dialog().waitFor({ state: "hidden" });
+  if (await expand.isVisible()) await click(expand);
+  await click(reset);
+  await expectSize(3);
+  console.log("PASS 本页零值缩小范围、单项移除、自然日含尾日、半填拒绝保留结果、历史重查与清理");
+};

@@ -1,6 +1,7 @@
 "use strict";
 
 const { badRequest, HttpError } = require("../lib/http-error");
+const { isTextSelection } = require("./text-selection");
 const { businessFields, queryRecords } = require("./parse-data.service");
 
 const reserved = new Set(["company", "organization", "operation", "ACL", "objectId", "authData", "sessionToken", "password", "constructor", "prototype"]);
@@ -40,6 +41,8 @@ async function analyze(auth, input, options = {}) {
   }
   const checked = filters.map((item) => {
     const { field, operator, value } = item || {};
+    if (operator === "containedIn" && allowed.has(field) && fields[field].isFilter && fields[field].editComponent === "ElInput" &&
+        fields[field].type === "String" && isTextSelection(value)) return { field, operator, value };
     if (!allowed.has(field) || !fields[field].isFilter || !fields[field].editComponent ||
       !["equalTo", "contains", "greaterThanOrEqualTo", "lessThanOrEqualTo"].includes(operator) ||
       (operator === "contains" && fields[field].type !== "String")) throw badRequest("当前筛选不支持核对，请调整条件");

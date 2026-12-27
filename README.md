@@ -14,6 +14,7 @@ Shumian Vue Admin 的后端服务。当前运行架构是 **Express BFF + 内网
 
 ## 当前能力
 
+- 业务列表支持精确清单、自然日和临时检索助手。参阅 [查询及历史](docs/SYSTEM_USAGE.md#业务检索与临时历史)。
 - 动态业务表支持连续录入、从本页参考行补空、改动核对与过期冲突处理。请配套升级两仓，详见 [业务表单](docs/SYSTEM_USAGE.md#业务表单与版本核对)。
 - 摄像头独立模块：`/api/camera-workspace` 维护公司/组织/门店、成员组织范围、批量设备归属、个人1–16屏视图与脱敏审计；页面RBAC与视频组织范围同时生效。`CAMERA_MAX_LIVE_STREAMS=32` 为预览/设备回放独立额度，`CAMERA_MAX_STREAMS=8` 为服务器录像额度。升级执行 `npm run migrate:camera` 后重启，详见 [独立模块指南](docs/CAMERA_WORKSPACE_GUIDE.md)。
 

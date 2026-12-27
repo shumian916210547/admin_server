@@ -263,6 +263,10 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    if (process.env.ADMIN_TEST_SEARCH === "1") {
+      await require("./search-browser")({ page, width, button, dialog, click, fill, press });
+      measure("检索与恢复");
+    }
     if (process.env.ADMIN_TEST_EDITING === "1") {
       await require("./entry-browser")({ page, width, button, dialog, click, fill, press, pick, field, submit });
       measure("连续录入和版本冲突");

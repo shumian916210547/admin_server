@@ -8,6 +8,7 @@ const target = { exports: {} };
 /** @param {string} id 服务内部依赖。 @returns {object} 仅提供错误类型，阻止连接环境和数据库。 */
 function isolated(id) {
   if (id === "../lib/http-error") return require("../lib/http-error");
+  if (id === "./text-selection") return require("../services/text-selection");
   if (id === "node:crypto") return require(id);
   return {};
 }
@@ -30,6 +31,14 @@ for (const change of [
 console.log("PASS 视图标量、区间、精确匹配、列与排序约束，拒绝保留字段及运算符");
 
 const board = require("../services/board-rules");
+const list = { ...view, where: { String: ["A", "B."] }, exact: {} };
+assert.equal(validateView(list, fields), list);
+assert.deepEqual(board.filters(list, fields), [{ field: "String", operator: "containedIn", value: ["A", "B."] }]);
+for (const values of [[], ["a", "a"], [" "], [0], [{ $ne: "" }], ["a\nb"], Array.from({ length: 31 }, (_, i) => String(i))]) {
+  assert.throws(() => validateView({ ...list, where: { String: values } }, fields), { status: 400 });
+}
+assert.throws(() => validateView({ ...list, exact: { String: true } }, fields), { status: 400 });
+console.log("PASS 清单按字面集合匹配，视图及指标同义，越界、嵌套、空项、重复和模式混用拒绝");
 assert.deepEqual(board.filters({ where: { amount: [0,null], flag: false, name: "甲" }, exact: { name: true } },
   { amount: { type: "Number" }, flag: { type: "Boolean" }, name: { type: "String" } }).map((v) => v.value), [0, false, "甲"]);
 assert.equal(board.evaluate({ kind: "average", low: 1, high: null }, [[0], [null]]).state, "low");
