@@ -117,7 +117,8 @@ async function commit({ auth, name, columns, policy: current }, { rows, fingerpr
     const [receipt] = await execute("UPDATE admin_workspace.intake SET state='committed',changed_at=now()" + where +
       " AND state='processing' RETURNING id,quantity,state", ids);
     if (!receipt) throw new Error("receipt");
-    return receipt;
+    // 仅向刚通过查询、组织、创建复验的本次提交人返回实际保存顺序。不持久化 ID 清单或业务值。
+    return { ...receipt, rowIds: saved.map((record) => record.id) };
   } catch {
     await execute("UPDATE admin_workspace.intake SET state='uncertain',changed_at=now()" + where + " AND state='processing'", ids).catch(() => {});
     throw new HttpError(503, "INTAKE_UNKNOWN", "无法确认整批结果，请核对回执和原表，勿重复导入");

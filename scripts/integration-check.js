@@ -762,6 +762,13 @@ async function verifyIntake(admin, other, reader, company) {
   assert.equal((await send(admin, "preview", batch)).data.issues.length, 2);
   const Parse = require("parse/node");
   const master = { useMasterKey: true };
+  const { rowIds } = results.find((res) => res.status === 200).data;
+  assert.equal(history[0].rowIds, undefined);
+  assert.equal(new Set(rowIds).size, 2);
+  const committed = await Promise.all(rowIds.map((id) => new Parse.Query(name).get(id, master)));
+  assert.deepEqual(committed.map((record) => record.get("name")), ["甲件", "乙件"]);
+  assert(committed.every((record) => record.get("company").id === company.id));
+  console.log("PASS 同批两条按保存次序返回真实行标识，本人历史无行清单，重复提交被拦截");
   const volume = Array.from({ length: 501 }, () => new Parse.Object(name).set({ name: "大量同值", amount: 7, company }));
   await Parse.Object.saveAll(volume, master);
   try {
@@ -948,6 +955,12 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(reader, "submit", body)).status, 403);
     assert.equal((await send(admin, "configure", cfg)).status, 200);
     assert.equal((await send(admin, "configure", cfg)).status, 409);
+    /** @param {Function} exercise 保持编辑锁的同时调用真实 BFF。 @returns {Promise<void>} 退出后释放。 */
+    async function duringEdit(exercise) {
+      await require("../services/row-guard.service").guardRow({ companyId: company.id }, className, rowId, exercise);
+    }
+    await duringEdit(async () => assert.equal((await send(reader, "submit", body)).status, 409));
+    assert.equal((await send(reader, "mine")).data.items.length, 0);
     const first = await send(reader, "submit", body);
     assert.equal(first.status, 200);
     const id = first.data.id;
@@ -958,6 +971,10 @@ async function verifyViews(admin, other, page, company, route) {
     const decision = { id, version, text: "复核完成" };
     assert.equal((await send(reader, "approved", decision)).status, 403);
     assert.equal((await send(admin, "withdrawn", decision)).status, 403);
+    await duringEdit(async () => assert.equal((await send(admin, "approved", decision)).status, 409));
+    assert.equal((await send(reader, "inbox")).data.items.length, 0);
+    assert.equal((await send(admin, "queue", { state: "pending" })).data.items.length, 1);
+    console.log("PASS 业务写锁占用时送审及同意均返回 409，无额外申请、办结或通知");
     const outcomes = await Promise.all(["approved", "returned"].map((action) => send(admin, action, decision)));
     assert.deepEqual(outcomes.map((r) => r.status).sort(), [200, 409]);
     const inbox = (await send(reader, "inbox", { state: "new" })).data.items;
