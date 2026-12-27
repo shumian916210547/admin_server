@@ -651,8 +651,69 @@ module.exports = async function firstUse(browser) {
       assert.equal(rows.find((parts) => parts.includes(label))[stock], quantity);
     }
     measure("独立浏览器恢复、只读拒写和可见列导出");
+    if (process.env.ADMIN_TEST_ACCESS === "1") {
+      await page.goto(origin + "/home");
+      await click(button("权限中心"));
+      await dialog().getByText("岗位 · 库存只读").waitFor();
+      await dialog().getByLabel("选择业务页面").selectOption({ index: 1 });
+      await dialog().getByText(/当前授权 · MaterialLedger/).waitFor();
+      await dialog().getByText(/查询 · 有效组织 1 个/).waitFor();
+      await click(button("记为个人基准", dialog()));
+      await dialog().getByText(/权限未变/).waitFor();
+      await click(button("重新检查", dialog()));
+      await click(button("清除基准", dialog()));
+      await button("记为个人基准", dialog()).waitFor();
+      await fill(dialog().getByLabel("办理事由"), "轮值维护台账");
+      await click(button("提交变更申请", dialog()));
+      await dialog().getByText("申请增加编辑权 · 轮值维护台账").waitFor();
+      assert.equal(await button("批准办理", dialog()).count(), 0);
+      await page.close();
+      await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
+      await click(button("权限中心"));
+      const member = dialog().getByLabel("选择普通成员");
+      const option = member.locator("option").filter({ hasText: "库存只读操作员" });
+      await option.waitFor({ state: "attached" });
+      await member.selectOption(await option.getAttribute("value"));
+      await dialog().getByText("岗位 · 库存只读").waitFor();
+      await dialog().getByLabel("选择业务页面").selectOption({ index: 1 });
+      await dialog().getByLabel("核查结论").selectOption("adjust");
+      await fill(dialog().getByLabel("办理事由"), "核对轮值安排");
+      await click(button("登记复查", dialog()));
+      await click(button("比对现行权限", dialog()));
+      await dialog().getByText("与登记一致").waitFor();
+      const layout = () => dialog().locator(".access").evaluate((box) => box.scrollWidth <= box.clientWidth + 1);
+      assert(await layout());
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `access-${width}.png`) });
+      await click(button("变更办理", dialog()));
+      await click(button("核对现行权限", dialog()));
+      await dialog().getByText(/现行 · 岗位/).waitFor();
+      await fill(dialog().getByLabel("办理说明"), "允许进入变更流程");
+      await click(button("批准办理", dialog()));
+      await click(button("确认办理"));
+      await dialog().locator("article").getByText(/已批准待核验/).waitFor();
+      await fill(dialog().getByLabel("办理说明"), "核实当前授权");
+      await click(button("核验并结案", dialog()));
+      await click(button("确认办理"));
+      await dialog().getByText(/权限现状与本步骤不符/).waitFor();
+      assert(await layout());
+      await fill(dialog().getByLabel("办理说明"), "轮值取消，终止流程");
+      await click(button("停止办理", dialog()));
+      await click(button("确认办理"));
+      await dialog().locator("article").getByText(/已停止/).waitFor();
+      console.log("PASS 成员权限自查和申请、管理员登记及比对、批准后无变更拒绝结案、手工停止");
+      measure("权限中心隔离测试");
+    }
     await page.close();
     await login("ledger-other", password);
+    if (process.env.ADMIN_TEST_ACCESS === "1") {
+      await click(button("权限中心"));
+      await dialog().getByText("尚未分配动态业务页").waitFor();
+      assert.equal(await button("变更办理", dialog()).count(), 0);
+      await click(button("我的申请", dialog()));
+      await dialog().getByText("当前条件下没有记录").waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+    }
     if (boards) {
       const forbidden = await page.request.post(origin + "/api/boards", {
         headers: { Origin: origin, "X-CSRF-Token": await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf")) },
