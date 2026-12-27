@@ -437,8 +437,21 @@ async function verifyViews(admin, other, page, company, route) {
   assert.deepEqual(results.map((item) => item.status).sort(), [200, 409]);
   assert.equal((await api(reader, endpoint)).data.items.length, 1);
   assert.equal((await api(admin, endpoint)).data.items.length, 0);
+  if (process.env.ADMIN_TEST_DESK === "1") {
+    const task = { title: "权限测试", priority: "normal", due: "", page: route.id };
+    const added = await api(reader, "/api/account/desk", { method: "POST", body: { action: "add", revision: 0, task } });
+    assert.equal(added.status, 200);
+    assert.equal(added.data.tasks.length, 1);
+    assert.equal((await api(admin, "/api/account/desk")).data.tasks.length, 0);
+  }
   account.unset("role");
   await account.save(null, master);
+  if (process.env.ADMIN_TEST_DESK === "1") {
+    const restricted = await api(reader, "/api/account/desk");
+    assert.deepEqual(restricted.data.tasks, []);
+    assert.deepEqual(restricted.data.pages, []);
+    console.log("PASS 工作台同租户用户隔离和撤权后关联事项隐藏");
+  }
   assert.equal((await api(reader, endpoint)).status, 403);
   assert.equal((await api(reader, endpoint, { method: "POST", body })).status, 403);
   console.log("PASS 个人视图并发写入、同企隔离、跨企、撤权、CSRF、字段和条件校验");
@@ -609,6 +622,93 @@ async function verifyPositionPreview(admin, foreign, page) {
   console.log("PASS 真实岗位页显式保存撤回页面后，旧登录后续业务查询被拒绝");
 }
 
+/**
+ * 从真实首页使用键盘、移动工作台和待办。仅在隔离数据库写合成内容。
+ * @param {object} admin 真实企业管理员。 @param {object} other 另一租户管理员。
+ * @param {import("playwright").Page} page 真实登录后的首页。 @returns {Promise<void>} 断言失败中止集成。
+ */
+async function verifyDesk(admin, other, page) {
+  const url = "/api/account/desk";
+  const snapshot = await api(admin, url);
+  assert.equal(snapshot.status, 200);
+  assert.equal(snapshot.data.tracking, false);
+  assert(snapshot.data.pages.length >= 6);
+  const pageId = snapshot.data.pages[0];
+  const base = { method: "POST", body: { revision: 0, action: "pin", page: pageId } };
+  assert.equal((await api({}, url)).status, 401);
+  assert.equal((await api(admin, url, { ...base, csrf: false })).status, 403);
+  assert.equal((await api(other, url, base)).status, 403);
+  assert.equal((await api(admin, url, { method: "POST", body: { ...base.body, action: "visit" } })).status, 403);
+  assert.equal((await api(admin, url, { method: "POST", body: { ...base.body, page: "https://example.invalid" } })).status, 403);
+  const task = { title: "核对", priority: "high", due: "2026-02-31", page: null };
+  assert.equal((await api(admin, url, { method: "POST", body: { revision: 0, action: "add", task } })).status, 400);
+  await page.keyboard.press("Control+k");
+  const finder = page.getByRole("dialog", { name: "搜索菜单" });
+  const input = finder.getByPlaceholder("输入菜单、模块或路径");
+  await input.fill("system/member");
+  await finder.getByRole("button", { name: "固定成员管理" }).click();
+  await finder.getByRole("button", { name: "取消固定成员管理" }).waitFor();
+  await input.fill("system/position");
+  await finder.getByRole("button", { name: "固定岗位管理" }).click();
+  await finder.getByText("置顶", { exact: true }).click();
+  await finder.getByText("置顶", { exact: true }).waitFor({ state: "hidden" });
+  await input.press("Escape");
+  await finder.waitFor({ state: "hidden" });
+  assert.match(await page.locator(".quick-action").first().innerText(), /岗位管理/);
+  const desk = page.getByRole("region", { name: "我的工作台" });
+  await desk.getByText("跨设备同步", { exact: true }).click();
+  await desk.getByText(/访问一个业务页面后/).waitFor();
+  await desk.getByRole("button", { name: "添加待办" }).click();
+  const form = page.getByRole("dialog", { name: "添加待办" });
+  await form.getByPlaceholder("例如复核新成员的岗位").fill("复核成员岗位");
+  await form.locator(".el-select").click();
+  await page.getByRole("option", { name: /系统.*成员管理/ }).first().click();
+  await form.locator("input[type=date]").fill("2020-02-29");
+  await form.getByText("重要", { exact: true }).click();
+  await form.getByRole("button", { name: "保存待办" }).click();
+  await desk.getByText("复核成员岗位", { exact: true }).waitFor();
+  await page.reload();
+  await desk.getByRole("button", { name: "逾期 1" }).click();
+  await desk.getByText(/已逾期/).waitFor();
+  assert.equal((await api(other, url)).data.tasks.length, 0);
+  const saved = (await api(admin, url)).data;
+  assert.equal(saved.tasks[0].priority, "high");
+  assert.equal(saved.pins.length, 2);
+  assert.equal((await api(admin, url, base)).status, 409);
+  assert(saved.tasks[0].page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await desk.scrollIntoViewIfNeeded();
+  assert(await desk.evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+  if (process.env.ADMIN_TEST_SCREENSHOTS) await desk.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, "workbench.png") });
+  await desk.getByText("前往成员管理", { exact: true }).click();
+  await page.waitForURL(/\/system\/member$/);
+  await page.waitForFunction(async () => (await (await fetch("/api/account/desk")).json()).data?.recent?.length === 1, null, { polling: 400 });
+  await page.getByRole("button", { name: "搜索菜单", exact: true }).click();
+  await input.fill("system/position");
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  await page.waitForURL(/\/system\/position$/);
+  await page.waitForFunction(async () => (await (await fetch("/api/account/desk")).json()).data?.recent?.length === 2, null, { polling: 400 });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${process.env.PUBLIC_ORIGIN}/home`);
+  await desk.getByText("清空最近访问", { exact: true }).click();
+  await page.locator(".el-message-box").getByRole("button", { name: "确认" }).click();
+  await desk.getByText(/访问一个业务页面后/).waitFor();
+  await desk.getByText("跨设备同步", { exact: true }).click();
+  await page.locator(".el-message-box").getByRole("button", { name: "确认" }).click();
+  await desk.getByText(/开启后仅记住/).waitFor();
+  await desk.locator(".desk__row .el-checkbox").click();
+  await desk.getByRole("button", { name: "已完成 1" }).click();
+  await desk.getByText("清理已完成", { exact: true }).click();
+  await page.locator(".el-message-box").getByRole("button", { name: "确认" }).click();
+  await desk.getByText("此分类暂无事项。").waitFor();
+  const end = (await api(admin, url)).data;
+  assert.equal(end.tracking, false);
+  assert.deepEqual(end.recent, []);
+  assert.deepEqual(end.tasks, []);
+  console.log("PASS 工作台键盘与窄屏检索、固定置顶、跨租户、版本冲突、关联待办、逾期、同步与清空");
+}
+
 /** @returns {Promise<void>} 执行持久化、安全边界及真实 SPA 验证，finally 回收全部测试服务和临时集群。 */
 async function main() {
   const dist = path.resolve(root, "../vue_admin/dist");
@@ -656,6 +756,38 @@ async function main() {
     await run(process.execPath, ["scripts/migrate-camera.js"], "隔离视频迁移");
     await listen(http.createServer(require("../app-factory").createPublicApp()), publicPort);
     console.log("PASS 独立 PostgreSQL/Parse/BFF 启动与首次初始化，现有环境未改动");
+
+    /**
+     * 在隔离端口启动配套构建和真实 Chromium，无参数。代理不替换业务响应。
+     * @returns {Promise<void>} 写入本次浏览器句柄。启动异常继续抛出，由外层 finally 统一关闭。
+     */
+    async function startBrowser() {
+      const frontend = express();
+      // 转发原始请求流；保持 SPA 与 BFF 同源，不替换任何业务响应。
+      frontend.use("/api", (req, res) => {
+        const upstream = http.request({ hostname: "127.0.0.1", port: publicPort, path: req.originalUrl, method: req.method, headers: req.headers }, (response) => {
+          res.writeHead(response.statusCode, response.headers); response.pipe(res);
+        });
+        upstream.on("error", () => { res.status(502).end(); });
+        req.pipe(upstream);
+      });
+      frontend.use(express.static(dist));
+      frontend.use((req, res) => res.sendFile(path.join(dist, "index.html")));
+      await listen(http.createServer(frontend), frontendPort);
+      const { chromium } = require("playwright");
+      // 允许使用已安装的 Chromium；未指定时保留 Playwright 默认浏览器及 Windows Edge 行为。
+      const browserExecutable = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
+      browser = await chromium.launch({ headless: true, ...(browserExecutable
+        ? { executablePath: browserExecutable }
+        : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
+    }
+
+    // 首次使用场景独立运行，避免带入常规回归创建的业务类、路由和权限。
+    if (process.env.ADMIN_TEST_FIRST_USE === "1") {
+      await startBrowser();
+      await require("./first-use")(browser);
+      return;
+    }
 
     const admin = await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
     const session = await api(admin, "/api/auth/session");
@@ -730,24 +862,7 @@ async function main() {
       console.log(cameraResult.split(/\r?\n/).filter((line) => /^(PASS |摄像头回归通过)/.test(line)).join("\n"));
     }
 
-    const frontend = express();
-    // 转发原始请求流；保持 SPA 与 BFF 同源，不替换任何业务响应。
-    frontend.use("/api", (req, res) => {
-      const upstream = http.request({ hostname: "127.0.0.1", port: publicPort, path: req.originalUrl, method: req.method, headers: req.headers }, (response) => {
-        res.writeHead(response.statusCode, response.headers); response.pipe(res);
-      });
-      upstream.on("error", () => { res.status(502).end(); });
-      req.pipe(upstream);
-    });
-    frontend.use(express.static(dist));
-    frontend.use((req, res) => res.sendFile(path.join(dist, "index.html")));
-    await listen(http.createServer(frontend), frontendPort);
-    const { chromium } = require("playwright");
-    // 允许使用已安装的 Chromium；未指定时保留 Playwright 默认浏览器及 Windows Edge 行为。
-    const browserExecutable = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
-    browser = await chromium.launch({ headless: true, ...(browserExecutable
-      ? { executablePath: browserExecutable }
-      : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
+    await startBrowser();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", serviceWorkers: "block" });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -758,6 +873,7 @@ async function main() {
     await page.waitForURL(/\/home$/);
     const healthCard = page.getByRole("region", { name: "系统健康" });
     await healthCard.getByText("基础服务就绪", { exact: true }).waitFor();
+    if (process.env.ADMIN_TEST_DESK === "1") await verifyDesk(admin, other, page);
     const ready = await api({}, "/api/readiness");
     assert.equal(ready.status, 200);
     assert.equal(ready.data.status, "ready");

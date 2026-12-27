@@ -1,0 +1,237 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+
+/**
+ * 在隔离集群基础初始化后立即执行。只用正式浏览器界面配置业务数据和权限，不写入预置业务夹具。
+ * @param {import("playwright").Browser} browser 隔离测试 Chromium。
+ * @returns {Promise<void>} 建表、记录和账号随临时集群清理。页面错误或断言失败终止。
+ */
+module.exports = async function firstUse(browser) {
+  const width = Number(process.env.ADMIN_TEST_WIDTH || 1440);
+  assert([1440, 390].includes(width));
+  const viewport = { width, height: width === 390 ? 844 : 1000 };
+  const origin = process.env.PUBLIC_ORIGIN;
+  assert.match(origin, /^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
+  const password = crypto.randomBytes(24).toString("hex") + "Az!";
+  const counts = { clicks: 0, fills: 0, keys: 0 };
+  let start = performance.now();
+  const total = start;
+  const errors = [];
+  console.log("RUN 仅通过管理界面建立物料台账，宽度", width);
+  let page;
+  let second;
+  /** @param {string} label 已完成阶段名。 @returns {void} 仅输出操作计数和本次自动化耗时，重置阶段计数。 */
+  function measure(label) {
+    const now = performance.now();
+    console.log("STEP", label, JSON.stringify({ ...counts, ms: Math.round(now - start) }));
+    start = now;
+    counts.clicks = counts.fills = counts.keys = 0;
+  }
+  /** @param {object} item 可交互的 Playwright 定位器。 @returns {Promise<void>} 记录一次成功点击，不强制跳过可见性。 */
+  async function click(item) { await item.click(); counts.clicks++; }
+  /** @param {object} item 输入框。 @param {string} text 输入值。 @returns {Promise<void>} 记录一次表单填写，不输出原值。 */
+  async function fill(item, text) { await item.fill(text); counts.fills++; }
+  /** @param {string} key 键或组合键。 @returns {Promise<void>} 记录一次键盘操作。 */
+  async function press(key) { await page.keyboard.press(key); counts.keys++; }
+  /** @param {string} name 按钮名。 @param {object} [root] 检索范围。 @returns {object} 唯一可用按钮定位器。 */
+  function button(name, root = page) { return root.getByRole("button", { name, exact: true }); }
+  /** @returns {object} 当前显示的对话框，不操作隐藏表单。 */
+  function dialog() { return page.locator(".el-dialog:visible"); }
+  /** @param {string} label 标签。 @returns {object} 当前对话框表单行。 */
+  function field(label) { return dialog().locator(".el-form-item").filter({ has: page.locator(".el-form-item__label").filter({ hasText: new RegExp("^" + label + "$") }) }); }
+  /** @param {string} label 字段标签。 @param {string} choice 选项。 @returns {Promise<void>} 选择可见选项。 */
+  async function pick(label, choice) {
+    await click(field(label).locator(".el-select"));
+    await click(page.getByRole("option", { name: choice, exact: true }));
+    await press("Escape");
+  }
+  /** @param {string} [name] 提交按钮。 @returns {Promise<void>} 等待对话框完成，无写入重试。 */
+  async function submit(name = "确认") {
+    await click(button(name, dialog()));
+    await dialog().waitFor({ state: "hidden" });
+  }
+  /** @param {string} username 合成账户。 @param {string} secret 合成口令。 @param {object} [client] 独立浏览器。 @returns {Promise<void>} 新建无共享存储的上下文并通过表单登录。 */
+  async function login(username, secret, client = browser) {
+    page = await client.newPage({ viewport, reducedMotion: "reduce", serviceWorkers: "block" });
+    page.setDefaultTimeout(20000);
+    page.on("pageerror", (error) => errors.push(error.name));
+    await page.goto(origin + "/login");
+    await fill(page.getByLabel("账号"), username);
+    await fill(page.getByLabel("密码"), secret);
+    await click(button("登录"));
+    await page.waitForURL(/\/home$/);
+    await page.getByRole("region", { name: "我的工作台" }).waitFor();
+  }
+  /** @param {string} route 当前用户授权站内路径。 @returns {Promise<void>} 通过顶栏菜单检索进入，不注入路由。 */
+  async function navigate(route) {
+    await click(button("搜索菜单"));
+    await fill(dialog().getByPlaceholder("输入菜单、模块或路径"), route);
+    await click(dialog().locator(".finder__target").filter({ hasText: route }));
+    await page.waitForURL(origin + route);
+    await dialog().waitFor({ state: "hidden" });
+    await page.locator("h1").first().waitFor();
+  }
+  try {
+    await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
+    measure("管理员登录");
+    await navigate("/system/organization");
+    await click(button("新建根组织"));
+    await fill(dialog().getByPlaceholder("例如：华北区域公司"), "物料中心");
+    await submit("保存");
+    measure("建立组织");
+    await navigate("/system/table");
+    await click(button("新建"));
+    await fill(dialog().getByPlaceholder("请输入表格名称"), "MaterialLedger");
+    await fill(dialog().getByPlaceholder("请输入表格别名"), "物料台账");
+    await click(field("生成路由").locator(".el-switch"));
+    await submit();
+    const row = page.locator(".schema-page__table .el-table__row").filter({ hasText: "MaterialLedger" }).first();
+    await row.waitFor();
+    measure("建立表与生成路由");
+    for (const [key, name, type, editor] of [
+      ["name", "名称", "字符串", "单行输入框"], ["status", "状态", "字符串", "单行输入框"],
+      ["stock", "库存", "数字", "数字输入框"], ["updatedOn", "更新日期", "日期", "日期选择"],
+    ]) {
+      await click(button("新建字段", row));
+      await fill(dialog().getByPlaceholder("请输入字段名称"), key);
+      await pick("字段类型", type);
+      await fill(dialog().getByPlaceholder("请输入中文字段名称"), name);
+      await pick("编辑组件", editor);
+      await click(field("筛选字段").locator(".el-switch"));
+      await click(field("表格展示").locator(".el-switch"));
+      await submit();
+      measure("配置" + name);
+    }
+    await navigate("/system/module");
+    await click(button("新建"));
+    await fill(field("名称").locator("input"), "存货作业");
+    await fill(field("路径").locator("input"), "inventory");
+    await pick("子路由", "物料台账");
+    await submit();
+    await page.reload();
+    await page.getByText("存货作业", { exact: true }).first().waitFor();
+    measure("挂载菜单并刷新");
+    await navigate("/system/position");
+    for (const [role, target] of [["库存只读", "物料台账"], ["未分配台账", "首页"]]) {
+      await click(button("新增岗位"));
+      await fill(dialog().getByPlaceholder("例如：区域运营专员"), role);
+      const option = dialog().locator(".position-page__tree-title--page").filter({ has: page.getByText(target, { exact: true }) }).first();
+      await click(option.locator(".el-checkbox"));
+      await submit("保存");
+      measure("分配" + role);
+    }
+    await navigate("/system/member");
+    for (const [role, name] of [["库存只读", "ledger-reader"], ["未分配台账", "ledger-other"]]) {
+      await click(button("新增成员"));
+      await fill(field("登录账号").locator("input"), name);
+      await fill(field("初始密码").locator("input"), password);
+      await fill(field("姓名").locator("input"), role + "操作员");
+      await pick("岗位", role);
+      for (const label of ["关联组织", "组织数据权限"]) {
+        await click(field(label).locator(".el-select"));
+        await click(page.locator(".el-select-dropdown:visible .el-tree-node__content").filter({ hasText: "物料中心" }).locator(".el-checkbox"));
+        await press("Escape");
+      }
+      await submit("保存");
+      measure("新增" + role + "成员");
+    }
+    const target = "/inventory/MaterialLedger";
+    await navigate(target);
+    for (const [name, status, stock] of [["垫片", "待复核", "0"], ["螺母", "待复核", "3"], ["支架", "已复核", "12"]]) {
+      await click(button("新建"));
+      await pick("所属组织", "物料中心");
+      await fill(field("名称").locator("input"), name);
+      await fill(field("状态").locator("input"), status);
+      await fill(field("库存").locator("input"), stock);
+      await fill(field("更新日期").locator("input"), "2026-12-26 10:30:00");
+      await press("Tab");
+      await submit();
+      await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
+    }
+    measure("录入三条物料");
+    await page.close();
+    await login("ledger-reader", password);
+    await navigate(target);
+    const table = page.locator(".common-table__data");
+    await table.getByText("支架", { exact: true }).first().waitFor();
+    for (const label of ["新建", "修改", "删除"]) assert.equal(await button(label).count(), 0);
+    const form = page.locator(".common-table__filters");
+    await fill(form.locator(".el-form-item").filter({ hasText: "状态" }).locator("input.el-input__inner"), "待复核");
+    await click(form.locator(".el-form-item").filter({ hasText: "状态" }).getByText("精确匹配", { exact: true }));
+    await click(button("查询", form));
+    await page.getByText(/共\s*2\s*条/).first().waitFor();
+    await click(page.getByRole("button", { name: /^个人视图（/ }));
+    await fill(dialog().getByPlaceholder("视图名称，如待处理订单"), "待复核物料");
+    for (const key of ["所属组织", "更新日期"]) await click(dialog().getByText(key, { exact: true }));
+    await click(button("保存新视图", dialog()));
+    await click(button("设为默认", dialog()));
+    await button("取消默认", dialog()).waitFor();
+    measure("只读筛选与保存");
+    await page.close();
+    const executablePath = process.env.ADMIN_UI_BROWSER_EXECUTABLE;
+    second = await browser.browserType().launch({ headless: true, ...(executablePath
+      ? { executablePath }
+      : { channel: process.env.ADMIN_UI_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) }) });
+    await login("ledger-reader", password, second);
+    await navigate(target);
+    await page.getByText(/共\s*2\s*条/).first().waitFor();
+    const data = page.locator(".common-table__data");
+    await data.getByText("垫片", { exact: true }).first().waitFor();
+    await data.getByText("螺母", { exact: true }).first().waitFor();
+    assert.equal(await data.getByText("支架", { exact: true }).count(), 0);
+    assert.equal(await data.getByText("更新日期", { exact: true }).count(), 0);
+    assert.equal(await data.getByText("操作", { exact: true }).count(), 0);
+    if (width === 390) {
+      await click(button("展开筛选 · 1 项"));
+      await page.locator(".common-table__filters").waitFor();
+      await click(button("收起筛选 · 1 项"));
+    }
+    const view = await page.request.get(origin + "/api/account/views/MaterialLedger");
+    assert.equal(view.status(), 200);
+    assert.equal((await view.json()).data.items.length, 1);
+    const csrf = await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf"));
+    assert(csrf);
+    const denied = await page.request.post(origin + "/api/data/MaterialLedger", {
+      headers: { Origin: origin, "X-CSRF-Token": csrf }, data: { attributes: { name: "拒绝写入" } },
+    });
+    assert.equal(denied.status(), 403);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+    if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `ledger-${width}.png`) });
+    await click(button("导出"));
+    await dialog().getByText(/已加载 2 条/).waitFor();
+    await click(dialog().locator(".el-table__header-wrapper .el-checkbox").first());
+    const pending = page.waitForEvent("download");
+    await click(button("确认", dialog()));
+    const text = await fs.readFile(await (await pending).path(), "utf8");
+    assert.equal(text.split("\r\n").length, 3);
+    assert(text.includes("名称") && text.includes("状态") && text.includes("库存") && !text.includes("更新日期") && !text.includes("所属组织"));
+    assert(text.includes("垫片") && text.includes("螺母") && !text.includes("支架") && !text.includes("已复核"));
+    const rows = text.split("\r\n").map((line) => line.replace(/[\uFEFF"]/g, "").split(","));
+    const stock = rows[0].indexOf("库存");
+    for (const [label, quantity] of [["垫片", "0"], ["螺母", "3"]]) {
+      assert.equal(rows.find((parts) => parts.includes(label))[stock], quantity);
+    }
+    measure("独立浏览器恢复、只读拒写和可见列导出");
+    await page.close();
+    await login("ledger-other", password);
+    await click(button("搜索菜单"));
+    await fill(dialog().getByPlaceholder("输入菜单、模块或路径"), target);
+    await dialog().getByText(/没有匹配的可用菜单/).waitFor();
+    assert.equal((await page.request.get(origin + "/api/account/views/MaterialLedger")).status(), 403);
+    const rejected = await page.request.post(origin + "/api/data/query", {
+      headers: { Origin: origin, "X-CSRF-Token": await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf")) },
+      data: { className: "MaterialLedger" },
+    });
+    assert.equal(rejected.status(), 403);
+    measure("未分配台账的账号");
+
+    console.log("PASS", width, Math.round(performance.now() - total));
+    assert.deepEqual(errors, []);
+  } finally {
+    await second?.close();
+  }
+};

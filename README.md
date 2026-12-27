@@ -250,3 +250,7 @@ npm run test:collab-browser
 ## 个人业务视图
 
 使用受控账号执行 `npm run migrate:workspace`。受保护的 `GET /api/account/views/:className` 返回当前租户本人视图和 revision。POST 携带 CSRF、revision 和 create、replace、rename、default 或 delete 单项操作。字段和业务表授权在每次请求时重查，版本冲突返回 409。详见 [使用说明](docs/SYSTEM_USAGE.md)。配套真实回归使用 `ADMIN_TEST_VIEWS=1 npm run test:integration`。
+
+`GET /api/account/desk` 返回当前登录用户可见的页面标识、固定入口、待办和最近访问。版本化 POST 必须通过 CSRF 并重查当前企业、页面与岗位。使用与个人视图相同的工作区迁移。真实验证可执行 `ADMIN_TEST_DESK=1 ADMIN_TEST_VIEWS=1 npm run test:integration`。见 [工作台说明](docs/SYSTEM_USAGE.md)。
+
+[物料台账首次使用指南与验收基线](docs/MATERIAL_QUICKSTART.md) 从空白测试企业走到只读账号的私有视图和跨浏览器 CSV。

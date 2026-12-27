@@ -334,6 +334,24 @@ router.post(
 
 router.use(authenticate);
 
+const { desk } = require("../../services/desk.service");
+
+/**
+ * @param {import("express").Request} req 已登录用户。 @param {import("express").Response} res 不缓存个人快照。
+ * @returns {Promise<void>} 只读当前可见工作台，权限和数据库异常交统一错误处理。
+ */
+router.get("/account/desk", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await desk(req.auth), requestId: req.requestId });
+}));
+
+/**
+ * @param {import("express").Request} req 已认证且校验 CSRF，body 是带 revision 的单项操作。
+ * @param {import("express").Response} res 仅返回过滤后的本人数据。 @returns {Promise<void>} 版本冲突或权限错误不写入。
+ */
+router.post("/account/desk", csrfGuard, asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await desk(req.auth, req.body || {}), requestId: req.requestId });
+}));
+
 const { tableViews } = require("../../services/table-views.service");
 
 /**
