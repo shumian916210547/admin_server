@@ -57,7 +57,7 @@ async function installFixtures(page, appearance = "light") {
       state.queries.push(input);
       const keyword = input.filters.find((item) => item.field === "name")?.value || "";
       if (keyword === "slow") await delay(400);
-      if (state.failQuery) return respond(null, 500);
+      if (state.failQuery) return respond(null, state.failQuery === "denied" ? 403 : 500);
       let rows = keyword === "slow" || keyword === "fast" ? [{ ...state.rows[0], name: `${keyword} result` }]
         : state.rows.filter((row) => row.name.includes(keyword));
       const id = input.filters.find((item) => item.field === "objectId")?.value;
@@ -147,6 +147,23 @@ async function main() {
     await page.getByText("数据加载失败", { exact: true }).waitFor();
     assert.equal(await page.getByText("fast result", { exact: true }).count(), 1);
     state.failQuery = false;
+    if (process.env.ADMIN_TEST_SEARCH === "1") {
+      const count = state.queries.length;
+      await page.getByPlaceholder("请输入名称", { exact: true }).fill("新的未查询值");
+      await page.getByRole("button", { name: "重试这次查询" }).click();
+      await page.getByText("数据加载失败", { exact: true }).waitFor({ state: "hidden" });
+      assert.equal(state.queries.length, count + 1);
+      assert.equal(state.queries.at(-1).filters.find((item) => item.field === "name").value, "fast");
+      assert.equal(await page.getByPlaceholder("请输入名称", { exact: true }).inputValue(), "新的未查询值");
+      console.log("PASS 临时失败后只重放原查询一次，保留后写的草稿且成功撤除错误");
+      state.failQuery = "denied";
+      await page.getByRole("button", { name: "查询", exact: true }).click();
+      await page.getByText("记录不可用，请检查权限并刷新", { exact: true }).waitFor();
+      assert.equal(await page.locator(".common-table__data .el-table__row").count(), 0);
+      assert.equal(await page.getByRole("button", { name: /^检索助手|重试这次查询/ }).count(), 0);
+      state.failQuery = false;
+      console.log("PASS 403 清空过期记录、历史与重试入口");
+    }
     await page.getByRole("button", { name: "重置", exact: true }).click();
     console.log("PASS 慢响应不能覆盖新结果，查询失败保留已有数据");
 

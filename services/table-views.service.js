@@ -1,5 +1,6 @@
 "use strict";
 
+const { isTextSelection } = require("./text-selection");
 const { randomUUID } = require("node:crypto");
 const { badRequest, notFound, HttpError } = require("../lib/http-error");
 const { preferences, conflict } = require("./workspace-db.service");
@@ -52,6 +53,7 @@ function validateView(input, fields) {
   for (const [key, value] of Object.entries(where)) {
     const type = fields[key].type;
     if (valid(value, type)) continue;
+    if (type === "String" && !exact[key] && fields[key].editComponent === "ElInput" && isTextSelection(value)) continue;
     if (Array.isArray(value) && value.length === 2 && ["Number", "Date"].includes(type) &&
       value.some((item) => item !== null) && value.every((item) => (type === "Number" && item === null) || valid(item, type)) &&
       (value.includes(null) || value[0] <= value[1])) continue;

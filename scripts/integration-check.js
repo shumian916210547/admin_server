@@ -348,6 +348,20 @@ async function verifyDynamicQuery(admin, other, page) {
   assert.equal(found.data.count, 2);
   assert.deepEqual(found.data.data.map((item) => item.amount), [-1.25, 0]);
   assert.deepEqual(found.data.sort, query.sort);
+  if (process.env.ADMIN_TEST_SEARCH === "1") {
+    const path = "/api/data/analysis/snapshot";
+    const filter = { field: "name", operator: "containedIn", value: ["订单甲", "记录0元"] };
+    const body = { className, filters: [filter], columns: ["amount"], sort: query.sort };
+    const snapshot = await api(admin, path, { method: "POST", body });
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(snapshot.data.rows, [[0], [11]]);
+    assert.equal((await api(other, path, { method: "POST", body })).status, 404);
+    assert.equal((await api(admin, path, { method: "POST", body, csrf: false })).status, 403);
+    for (const item of [{ value: [] }, { value: ["订单甲", "订单甲"] }, { value: [{}] }, { field: "amount" }, { field: "company" }]) {
+      assert.equal((await api(admin, path, { method: "POST", body: { ...body, filters: [{ ...filter, ...item }] } })).status, 400);
+    }
+    console.log("PASS 清单核对精确匹配、投影和零值，错企、CSRF、错误类型和嵌套拒绝");
+  }
   if (process.env.ADMIN_TEST_EDITING === "1") {
     const row = found.data.data[1];
     const target = `/api/data/${className}/${row.objectId}`;

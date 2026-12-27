@@ -15,7 +15,9 @@ function filters(view, fields) {
   const items = [];
   for (const [field, raw] of Object.entries(view.where)) {
     const type = fields[field].type;
-    if (Array.isArray(raw)) {
+    if (Array.isArray(raw) && type === "String") {
+      items.push({ field, operator: "containedIn", value: raw });
+    } else if (Array.isArray(raw)) {
       raw.forEach((value, index) => {
         if (value !== null) items.push({ field, value, operator: index ? "lessThanOrEqualTo" : "greaterThanOrEqualTo" });
       });
