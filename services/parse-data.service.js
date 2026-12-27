@@ -1,5 +1,6 @@
 const Parse = require("parse/node");
-const { badRequest, forbidden, notFound, unauthorized } = require("../lib/http-error");
+const { buildReport } = require("./governance.service");
+const { HttpError, badRequest, forbidden, notFound, unauthorized } = require("../lib/http-error");
 const { initializeParse } = require("./parse-runtime");
 const { ORGANIZATION_CLASS, resolveAccessibleOrganizationIds } = require("./organization.service");
 
@@ -1079,7 +1080,50 @@ async function inspectDraft(auth, draft) {
   return { issues, warnings, visible, filters, total: fields.length };
 }
 
+/**
+ * 从单个企业读取配置检查所需的最小元数据，不执行系统修复、不读取业务行、不返回用户身份。
+ * @param {object} auth 已认证且必须为企业管理员。 @returns {Promise<object>} 检查问题、覆盖计数、角色矩阵和检查时间。
+ * @throws {HttpError} 非管理员 403。单类超出检查上限时返回 422，不返回不完整结论。
+ */
+async function governanceReport(auth) {
+  if (!auth.isAdmin) throw forbidden();
+  const company = pointer("Company", auth.companyId);
+
+  /**
+   * @param {string} name 固定的元数据类名。 @param {string[]} keys 所需字段，排除个人信息和凭据。
+   * @returns {Promise<object[]>} 超过 500 条时拒绝生成快照。查询失败按原错误处理。
+   */
+  async function load(name, keys) {
+    const query = new Parse.Query(resolveClass(name));
+    query.equalTo("company", company);
+    query.select(keys);
+    query.limit(501);
+    const list = await query.find(master);
+    if (list.length > 500) throw new HttpError(422, "GOVERNANCE_LIMIT", "本企业配置超过单类 500 条检查上限，请分项检查");
+    return list.map((row) => ({ id: row.id, ...Object.fromEntries(keys.map((key) => [key, row.get(key)])) }));
+  }
+
+  const [modules, routes, schemas, roles, grants, orgs, members, definitions] = await Promise.all([
+    load("Module", ["menu", "routes", "name"]),
+    load("Route", ["pageComponent", "name", "menu", "targetClass"]),
+    load("Schema", ["name", "nickName", "fields"]),
+    load("Role", ["name", "module", "systemKey", "positionManaged"]),
+    load("AllotPermission", ["role", "routes", "permissions", "routePermissions", "positionManaged"]),
+    load("Organization", ["name", "isActive", "parent"]),
+    load("_User", ["role", "organization", "organizationIds", "organizationScopes", "isDelete"]),
+    Parse.Schema.all(master),
+  ]);
+  const ignored = new Set([...PROTECTED_SCHEMA_CLASSES, ...BLOCKED_CLASSES, ...GLOBAL_READ_CLASSES, "_User"]);
+  return buildReport({
+    modules, routes, roles, grants, orgs, members,
+    schemas: schemas.filter((item) => typeof item.name === "string" && item.name && !ignored.has(item.name) && !item.name.startsWith("_")),
+    definitions: new Map(definitions.map((definition) => [definition.className, definition.fields])),
+    admins: new Set((auth.company.get("admin") || []).map(objectId)),
+  });
+}
+
 module.exports = {
+  governanceReport,
   inspectDraft,
   businessFields,
   master,

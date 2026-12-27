@@ -49,6 +49,7 @@ const {
   updateRecord,
   deleteRecord,
   createSchema,
+  governanceReport,
   inspectDraft,
   updateSchema,
   removeSchema,
@@ -334,6 +335,18 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * 企业管理员按需检查配置，不返回账户详情或其他企业数据，不执行修复。
+ * @param {import("express").Request} req 已通过认证，忽略浏览器提供的企业 ID。
+ * @param {import("express").Response} res 返回问题、覆盖计数及配置矩阵，错误走统一中间件。
+ * @returns {Promise<void>} 仅发送不缓存的 JSON。
+ */
+router.get("/governance/report", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await governanceReport(req.auth), requestId: req.requestId });
+}));
+
+
 
 const { desk } = require("../../services/desk.service");
 
