@@ -607,6 +607,7 @@ function validateIntervals(filters) {
     if (!interval && (current.has("greaterThanOrEqualTo") || current.has("lessThanOrEqualTo"))) {
       throw badRequest("同一字段不可混用范围与其他条件。");
     }
+    if (!interval && current.has("other")) throw badRequest("同一字段请只选择一种筛选条件；多值请使用清单");
     current.set(interval ? operator : "other", value);
     fields.set(field, current);
     const lower = current.get("greaterThanOrEqualTo");
@@ -673,6 +674,10 @@ async function queryRecords(auth, input, options = {}) {
   }
 
   validateIntervals(filters);
+  // 准确页码是跨页选择和导出的前提。旧版允许十进制字符串，继续接受；不偷偷换到上限位置。
+  const raw = input.skip === undefined ? 0 : input.skip;
+  const skip = typeof raw === "string" && /^[0-9]{1,6}$/.test(raw) ? Number(raw) : raw;
+  if (!Number.isSafeInteger(skip) || skip < 0 || skip > 100_000) throw badRequest("页码超出可读取范围，请收窄条件");
   const scopeQuery = new Parse.Query(resolveClass(className));
   await applyTenantScope(scopeQuery, className, auth);
   const filterQuery = new Parse.Query(resolveClass(className));
@@ -689,7 +694,6 @@ async function queryRecords(auth, input, options = {}) {
   const order = input.sort ? { sort: { field: input.sort.field, direction: input.sort.direction } } : {};
   if (options.countOnly === true) return { count: await query.count(master), data: [], ...order };
   const limit = Math.min(Math.max(Number(input.limit) || 100, 1), options.report === true ? 2000 : 500);
-  const skip = Math.min(Math.max(Number(input.skip) || 0, 0), 100_000);
   query.limit(limit);
   query.skip(skip);
 

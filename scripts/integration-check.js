@@ -671,6 +671,7 @@ async function verifyDynamicQuery(admin, other, page) {
     }
     console.log("PASS 真实 500 条完整核对与 501 条、超过 1 MiB 拒绝截断");
   }
+  if (process.env.ADMIN_TEST_BOUNDARY === "1") await require("./page-boundary")({ api,page,admin,other,company });
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
 }
 

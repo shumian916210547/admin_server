@@ -80,6 +80,8 @@ async function main() {
   const before = queries.length;
   for (const invalid of [
     ...[null, "0", Infinity, false, date].map((value) => ({ filters: [{ ...lower, value }] })),
+    { skip:100001 },{ skip:-1 },{ skip:1.25 },{ skip:false },{ skip:null },{ skip:"9.1" },
+    { filters:[{field:"title",operator:"equalTo",value:"甲"},{field:"title",operator:"contains",value:"乙"}] },
     { filters: [lower, lower] }, { filters: [upper, { ...lower, value: 1 }] },
     { filters: [upper, { ...lower, operator: "equalTo" }] },
     { filters: [{ ...lower, field: "at", value: date }, { ...upper, field: "at", value: { ...date, iso: "2024-01-01T00:00:00Z" } }] },
