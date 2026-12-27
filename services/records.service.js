@@ -165,6 +165,34 @@ function identifier(id) {
 }
 
 /**
+ * @param {object} ctx 已复核的企业、查询权限、可见业务表及标量列。
+ * @param {object} body 最近二十次保存的标识与标准 UTC 版本，同一记录可有多次保存。
+ * @returns {Promise<object>} 一次去重读取，按输入顺序只报告版本关系。仅单项主动查看时返回选列现值。
+ * 标识不可读或已删除统一 unavailable，不返回原行标识、组织、作者或时间。不写入记录夹。
+ */
+async function savedRows(ctx, body) {
+  const { rows } = body;
+  if (Object.keys(body).some(key => !["action", "rows", "className", "keys"].includes(key)) ||
+      !Array.isArray(rows) || !rows.length || rows.length > 20 || (ctx.columns.length && rows.length !== 1)) {
+    throw badRequest("请选择至多二十次保存，查看现值时请选择一条");
+  }
+  const ids = rows.map(item => {
+    const id = identifier(item?.id);
+    const value = item.version;
+    if (Object.keys(item).length !== 2 || typeof value !== "string" || value.length !== 24 ||
+        !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) throw badRequest("保存版本无效");
+    return id;
+  });
+  const current = await visible(ctx, [...new Set(ids)]);
+  const states = rows.map(({ id, version }) => {
+    const record = current.get(id);
+    return !record ? "unavailable" : record.version === version ? "same" : "changed";
+  });
+  if (ctx.columns.length && current.has(ids[0])) return { states, values: current.get(ids[0]).values };
+  return { states };
+}
+
+/**
  * @param {object} auth 真实会话。 @param {object} body 表名、选择的可见列与操作。
  * @returns {Promise<object>} 仅允许已配置的业务表。个人分组与逐行讨论分别持久化，不共享用户偏好。
  */
@@ -176,6 +204,7 @@ async function records(auth, body) {
   const columns = keys.map((key) => eligible.find((col) => col.key === key));
   if (columns.some((col) => !col)) throw badRequest("只能查看配置好的业务标量列");
   const ctx = { auth, name, columns };
+  if (action === "savedRows") return savedRows(ctx, body);
   if (["folder", "pin", "unpin", "move", "seen", "capture", "plan", "finish", "resume", "regroup", "acknowledge", "clean"].includes(action)) return folder(ctx, body);
   if (["policy", "toggle"].includes(action)) return threads(ctx, body);
   if (action === "digest") {
