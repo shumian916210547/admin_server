@@ -905,6 +905,7 @@ async function verifyViews(admin, other, page, company, route) {
   const username = `reader-${crypto.randomUUID()}`;
   const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
   const reader = await login(username, password);
+  if (process.env.ADMIN_TEST_FORM_RULES === "1") await require("./form-quality-check").check({ api, admin, reader, other });
   if (process.env.ADMIN_TEST_PRESETS === "1") await require("./preset-browser").verify({ api, admin, reader, other, company });
   if (process.env.ADMIN_TEST_MONITOR === "1") await require("./monitoring-check").apiCheck({ api, admin, reader, other, view, company });
   if (process.env.ADMIN_TEST_COMPOSER === "1") await require("./library-check")({ api, admin, other, reader, company, account });

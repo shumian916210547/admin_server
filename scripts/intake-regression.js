@@ -91,3 +91,8 @@ const legacy = [{ key: "amount", kind: "min", value: "0.10000000000000001" }];
 assert.deepEqual(checkRules(legacy, more), legacy);
 assert.throws(() => checkRules([{ ...legacy[0], kind: "step" }], more), { status: 400 });
 console.log("PASS 保留旧数值阈值规则可读性，拒绝新步长隐式进位");
+
+const rejected = ["ElUpload", "RichTextEditor", "ElInputPassword"].map((editComponent) => ({ type: "String", isTable: true, editComponent }));
+rejected.push({ type: "Number", isTable: true, editComponent: "ElInputNumber", componentOption: { disabled: true } });
+assert.deepEqual(columnsOf(Object.fromEntries(rejected.map((field, i) => ["item" + i, field]))), []);
+console.log("PASS 非保留字段名下的密码、文件、富文本及禁用列不接受标量导入");

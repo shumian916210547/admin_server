@@ -1,0 +1,98 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+/** @param {object} ctx 隔离的管理员、普通成员、第二租户和 API 助手。 @returns {Promise<void>} 只创建临时企业规则，不保存草稿。 */
+async function check({ api, admin, other, reader }) {
+  const className = "PublishRegression";
+  /** @param {object} user 当前测试身份。 @param {object} body 核查动作。 @param {boolean} csrf 是否携带令牌。 @returns {Promise<object>} 真实应答。 */
+  const send = (user, body, csrf = true) => api(user, "/api/intake", { method: "POST", body: { className, ...body }, csrf });
+  const plan = { action: "formPlan", mode: "insert" };
+  assert.equal((await send({}, plan)).status, 401);
+  assert.equal((await send(other, plan)).status, 404);
+  assert.equal((await send(reader, plan)).status, 403);
+  assert.equal((await send(reader, { ...plan, mode: "edit" })).status, 403);
+  assert.equal((await send(admin, plan, false)).status, 403);
+  assert.equal((await send(admin, plan)).data.keys.length, 0);
+  const rules = [{ key: "name", kind: "unique" }, { key: "amount", kind: "min", value: "0" }];
+  assert.equal((await send(admin, { action: "policy", rules, revision: 0 })).status, 200);
+  assert.deepEqual((await send(admin, plan)).data.keys.sort(), ["amount", "name"]);
+  const draft = { action: "formCheck", mode: "insert", revision: 1, values: { name: "订单甲", amount: -1 } };
+  for (const values of [{ name: "漏列" }, { ...draft.values, company: "foreign" }, { ...draft.values, amount: [1] }]) {
+    assert.equal((await send(admin, { ...draft, values })).status, 400);
+  }
+  assert.equal((await send(admin, { ...draft, objectId: "bad" })).status, 400);
+  assert.equal((await send(admin, { ...draft, revision: 0 })).status, 409);
+  const result = (await send(admin, draft)).data;
+  assert.equal(result.issues.length, 2);
+  assert(!/订单甲|objectId|updatedAt/.test(JSON.stringify(result)));
+  const matches = await api(admin, "/api/data/query", { method: "POST", body: { className,
+    filters: [{ field: "name", operator: "equalTo", value: "订单甲" }] } });
+  const { objectId, updatedAt } = matches.data.data[0];
+  const edit = { ...draft, mode: "edit", objectId, updatedAt, values: { name: "订单甲", amount: 0 } };
+  assert.deepEqual((await send(admin, edit)).data.issues, []);
+  assert.equal((await send(admin, { ...edit, updatedAt: new Date(0).toISOString() })).status, 409);
+  assert.equal((await send(admin, { ...edit, objectId: "absent" })).status, 409);
+  const duplicate = await send(admin, { ...edit, values: { name: "订单甲明细", amount: 0 } });
+  assert.equal(duplicate.data.issues[0].key, "name");
+  assert.deepEqual((await send(admin, { action: "history" })).data.items, []);
+  console.log("PASS 表单规则匿名、只读、CSRF、跨企、非法投影、完整列、规则与行版本，编辑排除自身且仅提示其他同值，无入账历史");
+}
+
+/** @param {object} ui 已建三条记录的管理员与浏览器交互助手。 @returns {Promise<void>} 真实设置规则，试填和纠正，放弃草稿后检查原行。 */
+async function form({ page, width, click, fill, button, dialog, field, press }) {
+  const box = dialog();
+  await click(button("导入与质量"));
+  await click(button("企业规则", box));
+  for (const [key, kind, value] of [["stock","step","3"], ["status","oneOf","待复核|已复核"], ["name","unique",""]]) {
+    await click(button("添加规则", box));
+    await box.getByLabel("规则字段").last().selectOption(key);
+    await box.getByLabel("检查方式").last().selectOption(kind);
+    if (value) await fill(box.getByLabel("规则参数").last(), value);
+  }
+  await click(button("保存企业规则", box));
+  await click(page.locator(".el-message-box").getByRole("button", { name: "确认执行" }));
+  await box.getByText(/企业规则版本 1/).waitFor();
+  await press("Escape");
+  await box.waitFor({ state: "hidden" });
+  await click(button("新建"));
+  await fill(field("名称").locator("input"), "支架");
+  await fill(field("状态").locator("input"), "错误状态");
+  await fill(field("库存").locator("input"), "4");
+  await press("Tab");
+  await click(box.getByText("录入规则与自查"));
+  const panel = box.locator(".form-check");
+  await panel.getByText(/规则版本 1/).waitFor();
+  const check = button("核查本次填写", box);
+  const req = page.waitForRequest(r => r.url().endsWith("/intake") && r.postDataJSON().action === "formCheck");
+  await click(check);
+  assert.deepEqual(Object.keys((await req).postDataJSON().values).sort(), ["name","status","stock"]);
+  await panel.getByText("请核对 3 个问题").waitFor();
+  assert(await box.evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+  if (process.env.ADMIN_TEST_SCREENSHOTS) await panel.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `draft-check-${width}.png`) });
+  await click(button("定位库存", panel));
+  assert(await field("库存").locator("input").evaluate(el => document.activeElement === el));
+  await fill(field("库存").locator("input"), "0");
+  await press("Tab");
+  await panel.locator(".form-check__result").waitFor({ state: "detached" });
+  await click(button("填入待复核", panel));
+  assert.equal(await field("状态").locator("input").inputValue(), "待复核");
+  await fill(field("名称").locator("input"), "备用支架");
+  await click(check);
+  await panel.getByText("本次未发现规则问题").waitFor();
+  await click(button("取消", box));
+  await click(button("放弃草稿"));
+  await box.waitFor({ state: "hidden" });
+  const table = page.locator(".common-table__data");
+  assert.equal(await table.getByText("备用支架").count(), 0);
+  await click(button("修改", table.locator(".el-table__row").filter({ hasText: "支架" }).first()));
+  await click(box.getByText("录入规则与自查"));
+  await panel.getByText(/规则版本 1/).waitFor();
+  await click(check);
+  await panel.getByText("本次未发现规则问题").waitFor();
+  await click(button("取消", box));
+  await box.waitFor({ state: "hidden" });
+  console.log("PASS 浏览器企业规则仅发三列，定位与枚举选填、重复和步长纠正、零值重查与原行自排除，未提交业务草稿", width);
+}
+module.exports = { check, form };

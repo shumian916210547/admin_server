@@ -283,6 +283,10 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    if (process.env.ADMIN_TEST_FORM_RULES === "1") {
+      await require("./form-quality-check").form({ page, width, click, fill, button, dialog, field, press });
+      measure("表单自查与纠正");
+    }
     if (handoff) {
       const admin = page;
       await require("./handoff-browser")({ admin, width, click, fill, button, dialog, press, field, submit,
