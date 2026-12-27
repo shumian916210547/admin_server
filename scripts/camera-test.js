@@ -471,10 +471,26 @@ async function main() {
       const browserContext = await browser.newContext();
       const page = await browserContext.newPage();
       const frontend = base;
+      let hlsRequested = false;
+      page.on("request", request => {
+        if (/[/]assets[/]hls-[^/]+[.]js$/.test(request.url())) hlsRequested = true;
+      });
+      /** @param {string} stage 测量节点。 @returns {Promise<void>} 只汇总同源已解码的静态资源字节，不记录媒体地址及内容。 */
+      async function assets(stage) {
+        const size = await page.evaluate(() => {
+          const all = performance.getEntriesByType("resource").filter(e => e.name.startsWith(location.origin + "/assets/"));
+          const total = suffix => all.filter(e => e.name.endsWith(suffix)).reduce((n,e) => n + e.decodedBodySize, 0);
+          return { js: total(".js"), css: total(".css") };
+        });
+        assert(size.js > 0 && size.css > 0);
+        pass("设备页累计 decodedBodySize " + stage + " " + JSON.stringify(size));
+      }
       await browserContext.addCookies([{ name: config.auth.cookieName, value: context.admin.token, url: frontend, httpOnly: true, sameSite: "Strict" }]);
       await page.goto(`${frontend}/system/camera`);
       await page.getByRole("heading", { name: "设备管理", exact: true }).waitFor();
       const cameraCard = page.locator(".camera-page__card").filter({ has: page.getByRole("heading", { name: context.input.name, exact: true }) });
+      await cameraCard.waitFor();
+      await assets("管理");
       await cameraCard.getByRole("button", { name: "配置", exact: true }).click();
       await page.getByRole("dialog", { name: "配置摄像头" }).waitFor();
       assert.equal(await page.getByPlaceholder("留空保留原密码").inputValue(), "");
@@ -483,9 +499,23 @@ async function main() {
       await cameraCard.getByRole("button", { name: "录像回放", exact: true }).click();
       await page.getByRole("button", { name: "播放", exact: true }).first().click();
       await page.waitForFunction(() => { const video = document.querySelector("video"); return video && video.videoWidth > 0 && video.readyState >= 2; });
+      await assets("本地回放");
+      assert.equal(hlsRequested, false);
       const playerDialog = page.locator(".el-dialog:visible").filter({ has: page.locator("video") });
+      await require("./playback-browser")(page, playerDialog, pass);
       await playerDialog.locator(".el-dialog__headerbtn").click();
       await playerDialog.waitFor({ state: "hidden" });
+      await page.setViewportSize({ width:1440, height:1000 });
+      // 在真正的录像读取处制造一次断网，恢复仍由用户在相同会话手动发起，不拦截后续响应。
+      await page.route("**/api/cameras/*/recordings/*.mp4", route => route.abort("failed"), { times: 1 });
+      await page.getByRole("button", { name: "播放", exact: true }).first().click();
+      await playerDialog.getByRole("button", { name:"重新读取此录像" }).click();
+      await page.waitForFunction(() => { const el = document.querySelector("video"); return el?.readyState >= 2 && el.videoWidth > 0; });
+      assert.equal(await playerDialog.getByRole("listitem").count(), 0);
+      assert.equal(await playerDialog.getByLabel("定位秒数").inputValue(), "");
+      await playerDialog.locator(".el-dialog__headerbtn").click();
+      await playerDialog.waitFor({ state: "hidden" });
+      pass("同窗口录像读取中断后手动重读，重新打开不保留旧窗口的标记和定位");
       const historyDialog = page.locator(".el-dialog:visible").filter({ has: page.getByRole("tab", { name: "服务器本地录像" }) });
       await historyDialog.locator(".el-dialog__headerbtn").click();
       await historyDialog.waitFor({ state: "hidden" });
@@ -496,6 +526,8 @@ async function main() {
       await page.screenshot({ path: path.join(temporary, "camera-mobile-test.png"), fullPage: true });
       pass("真实浏览器菜单装配、编辑密码不回显和 390px 窄屏无横向溢出");
       await require("./camera-workspace-browser").workspaceBrowserChecks(context, page, { camera, workspace, media, spawn, config, children, pass, delay, temporary });
+      assert.equal(hlsRequested, true);
+      pass("设备管理和 MP4 不加载 HLS 组件，实际分屏时按需请求");
     }
     const scope = browserRequired ? "合成媒体与浏览器" : context.media ? "合成媒体，无浏览器" : "仅 API 与工作区";
     process.stdout.write(`摄像头回归通过：${passed} 组（${scope}）\n`);
