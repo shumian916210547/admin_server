@@ -1,7 +1,7 @@
 "use strict";
 
 const Parse = require("parse/node");
-const { badRequest, forbidden, notFound } = require("../lib/http-error");
+const { HttpError, badRequest, forbidden, notFound } = require("../lib/http-error");
 const { initializeParse } = require("./parse-runtime");
 
 initializeParse();
@@ -277,6 +277,7 @@ function memberDto(user) {
       : [];
   return {
     objectId: user.id,
+    editVersion: user.updatedAt?.toISOString() || null,
     username: user.get("username") || "",
     name: user.get("name") || "",
     nickname: user.get("nickname") || "",
@@ -822,14 +823,44 @@ async function createOrganizationMember(auth, input) {
 }
 
 /**
+ * @param {object} auth 通过验证的当前企业管理员。
+ * @param {string} userId 成员标识，外企业和不存在同样 404。
+ * @returns {Promise<object>} 指定人员表单的最新快照，仅返回允许编辑和核对的字段，不读取口令。无写入。
+ */
+async function getMemberSnapshot(auth, userId) {
+  assertSystemAdministrator(auth);
+  await ensureOrganizationInfrastructure();
+  const query = new Parse.Query(Parse.User);
+  query.equalTo("company", pointer("Company", auth.companyId));
+  query.equalTo("objectId", normalizeObjectId(userId, "成员标识"));
+  query.select(["username", "name", "email", "role", "organization", "organizationIds", "organizationScopes", "organizationAdmin", "isDelete"]);
+  const user = await query.first(master);
+  if (!user) throw notFound("成员不存在或不属于当前企业");
+  const { phone, nickname, ...snapshot } = memberDto(user);
+  return snapshot;
+}
+
+/**
+ * @param {unknown} expected 由管理员打开编辑器时保存的 UTC 标记。
+ * @param {string} actual 服务端刚读取的同一成员版本。
+ * @returns {void} 非法或已变化分别中止为 400、409。不代表与外部写入原子互斥。
+ */
+function requireSnapshot(expected, actual) {
+  if (typeof expected !== "string" || expected.length !== 24 || !Number.isFinite(Date.parse(expected)) ||
+      new Date(expected).toISOString() !== expected) throw badRequest("缺少有效的成员版本");
+  if (!actual || expected !== actual) throw new HttpError(409, "MEMBER_CHANGED", "该成员资料已变化，请先核对最新资料");
+}
+
+/**
  * 更新当前 Company 成员的岗位、关联组织、组织数据权限、基本资料、状态或密码；不能通过该接口删除当前操作者自己。
  * @param {{companyId: string, userId: string, isAdmin?: boolean}} auth 可信认证上下文。
  * @param {string} userId 需要更新的成员 objectId。
+ * @param {boolean} [checked=false] 仅由独立路由开启版本核对并限制可改字段。
  * @param {Record<string, unknown>} input 成员编辑表单，未提供的字段保持原值。
  * @returns {Promise<Record<string, unknown>>} 更新后成员的安全 DTO。
  * @throws {import("../lib/http-error").HttpError} 非管理员、跨租户成员或不合法资料时抛出对应 HTTP 错误。
  */
-async function updateOrganizationMember(auth, userId, input) {
+async function updateOrganizationMember(auth, userId, input, checked = false) {
   assertSystemAdministrator(auth);
   await ensureOrganizationInfrastructure();
   if (!input || typeof input !== "object" || Array.isArray(input)) throw badRequest("成员配置必须是对象");
@@ -837,9 +868,15 @@ async function updateOrganizationMember(auth, userId, input) {
   const query = new Parse.Query(Parse.User);
   query.equalTo("company", pointer("Company", auth.companyId));
   query.equalTo("objectId", id);
-  query.include(["organization", "organizationIds", "organizationScopes", "role"]);
+  // 更新只需要当前用户上的指针，不展开关联对象。
+  if (checked) {
+    const allowed = ["name", "email", "roleId", "organizationIds", "scopeIds", "isDelete", "organizationAdmin", "password"];
+    const keys = Object.keys(input).filter(key => key !== "expectedVersion");
+    if (!keys.length || !keys.every(key => allowed.includes(key))) throw badRequest("请仅提交实际修改的成员字段");
+  }
   const user = await query.first(master);
   if (!user) throw notFound("成员不存在或不属于当前企业");
+  if (checked) requireSnapshot(input.expectedVersion, user.updatedAt?.toISOString());
   if (id === auth.userId && input.isDelete === true) throw badRequest("不能停用当前登录账号");
 
   const has = (key) => Object.prototype.hasOwnProperty.call(input, key);
@@ -877,6 +914,10 @@ async function updateOrganizationMember(auth, userId, input) {
     const password = requiredText(input.password, "密码", 256);
     if (password.length < 12) throw badRequest("密码长度不能少于 12 个字符");
     user.set("password", password);
+  }
+  if (checked) {
+    const latest = await getMemberSnapshot(auth, id);
+    requireSnapshot(input.expectedVersion, latest.editVersion);
   }
   await user.save(null, master);
   return {
@@ -996,6 +1037,7 @@ module.exports = {
   deleteOrganization,
   createOrganizationMember,
   updateOrganizationMember,
+  getMemberSnapshot,
   listOrganizationMembers,
   resolveAccessibleOrganizationIds,
   areaInspector,

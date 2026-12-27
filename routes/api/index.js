@@ -28,6 +28,7 @@ const {
   deleteOrganization,
   createOrganizationMember,
   updateOrganizationMember,
+  getMemberSnapshot,
   listOrganizationMembers,
 } = require("../../services/organization.service");
 const {
@@ -978,6 +979,33 @@ router.post(
   asyncHandler(async (req, res) => {
     const member = await createOrganizationMember(req.auth, req.body);
     res.status(201).json({ data: member, requestId: req.requestId });
+  })
+);
+
+router.get(
+  "/organization/members/:userId/snapshot",
+  /**
+   * @param {import("express").Request} req 已认证管理员按 params.userId 核对当前企业一人资料。
+   * @param {import("express").Response} res 仅返回表单快照，不可缓存。
+   * @returns {Promise<void>} 无写入，身份或范围无效由统一中间件拒绝。
+   */
+  asyncHandler(async (req, res) => {
+    const snapshot = await getMemberSnapshot(req.auth, req.params.userId);
+    res.set("Cache-Control", "no-store").json({ data: snapshot, requestId: req.requestId });
+  })
+);
+
+router.put(
+  "/organization/members/:userId/checked",
+  csrfGuard,
+  /**
+   * @param {import("express").Request} req 已认证管理员、CSRF、成员标识及带 expectedVersion 的部分修改。
+   * @param {import("express").Response} res 保存后的脱敏成员。
+   * @returns {Promise<void>} 变更一次，前置版本冲突返回 409，不自动重试。
+   */
+  asyncHandler(async (req, res) => {
+    const member = await updateOrganizationMember(req.auth, req.params.userId, req.body, true);
+    res.json({ data: member, requestId: req.requestId });
   })
 );
 
