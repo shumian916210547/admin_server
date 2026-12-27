@@ -1,4 +1,5 @@
 "use strict";
+const { empty, preview, changeLoad } = require("./desk-load");
 
 const Parse = require("parse/node");
 const { available, changeChecklist } = require("./desk-checklists");
@@ -119,13 +120,22 @@ async function desk(auth, command) {
   const [ids, state] = await Promise.all([menuIds(auth), preferences(auth, "desk")]);
   const content = { pins: [], recent: [], tracking: false, tasks: [], ...state.content };
   let revision = state.revision;
+  const capacity = content.calendar || empty;
+  if (command?.action === "previewLoad") {
+    if (command.revision !== revision) throw conflict();
+    const snapshot = visible(content, ids);
+    const proposal = preview(snapshot.tasks, capacity, command, calendarDay);
+    return { revision, planning: true, checklistSupport: true, capacity, proposal, ...snapshot };
+  }
   const catalog = ["checklists", "saveChecklist", "dropChecklist", "runChecklist"].includes(command?.action);
   if (command !== undefined && command?.action !== "checklists") {
     const { action, page, id, enabled, task } = command;
     if (command.revision !== revision) throw conflict();
     if (["pin", "unpin", "promote", "visit"].includes(action) && !ids.has(page)) throw forbidden("目标页面不可用");
     const pins = content.pins.filter((item) => ids.has(item));
-    if (catalog) {
+    if (["calendar","effort","scheduleLoad"].includes(action)) {
+      changeLoad(content, visible(content, ids).tasks, command, calendarDay);
+    } else if (catalog) {
       changeChecklist(content, ids, command, taskFields, calendarDay);
     } else if (action === "pin" || action === "unpin") {
       const next = pins.filter((item) => item !== page);
@@ -160,7 +170,7 @@ async function desk(auth, command) {
     } else throw badRequest("不支持的工作台操作");
     revision = (await preferences(auth, "desk", { revision, content })).revision;
   }
-  return { revision, planning: true, checklistSupport: true, ...visible(content, ids),
+  return { revision, planning: true, checklistSupport: true, capacity: content.calendar || empty, ...visible(content, ids),
     ...(catalog ? { checklists: available(content, ids) } : {}) };
 }
 
