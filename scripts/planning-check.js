@@ -181,6 +181,16 @@ module.exports = async function verifyPlanning({ admin, other, api, page, desk, 
     full = created.data;
   }
   assert.equal(full.tasks.length, 60);
+  await page.reload();
+  await desk.getByRole("button", { name: "未完成 60" }).waitFor();
+  assert.equal(await desk.locator("article").count(), 4);
+  await desk.getByRole("button", { name: "分段浏览" }).click();
+  assert.equal(await desk.locator("article").count(), 8);
+  for (let part = 1; part <= 7; part++) await desk.getByRole("button", { name: "下一段" }).click();
+  await desk.getByText("第 8 / 8 段").waitFor();
+  assert.equal(await desk.locator("article").count(), 4);
+  await desk.getByText("2028-05-12", { exact: true }).waitFor();
+  console.log("PASS 60 项实际待办默认 4 项，展开 8 项，尾段 4 项，最晚日期可达");
   assert.equal((await post(admin, { ...series, revision: full.revision })).status, 400);
   const ids = full.tasks.map(({ id }) => ({ id }));
   assert.equal((await post(admin, { action: "settle", revision: full.revision, rows: ids.slice(0, 21) })).status, 400);
@@ -190,6 +200,20 @@ module.exports = async function verifyPlanning({ admin, other, api, page, desk, 
     assert.equal(saved.status, 200);
     full = saved.data;
   }
+  await page.reload();
+  await desk.getByRole("button", { name: "已完成 60" }).click();
+  const search = desk.getByLabel("检索当前待办分类");
+  await search.fill("不存在的事项");
+  await desk.getByText(/当前分类没有匹配项/).waitFor();
+  await search.fill("回访");
+  await desk.getByText("匹配 60 项").waitFor();
+  assert.equal(await desk.getByText("清理已完成").count(), 0);
+  await search.fill("");
+  await desk.getByText("清理已完成").click();
+  await page.locator(".el-message-box").getByText(/全部 60 项/).waitFor();
+  await page.locator(".el-message-box").getByRole("button", { name: "取消" }).click();
+  assert.equal((await api(admin, url)).data.tasks.length, 60);
+  console.log("PASS 已办检索、无匹配恢复、筛选时不允清理全部、确认显示 60 项、取消保留全部");
   assert.equal((await post(admin, { action: "clearDone", revision: full.revision })).data.tasks.length, 0);
   console.log("PASS 60 项上限，超量创建及 21 项结清整批不写，每批 20 项正确完成");
 };
