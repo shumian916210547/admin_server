@@ -42,6 +42,7 @@ const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
 const { records: recordWorkspace } = require("../../services/records.service");
 const { access } = require("../../services/access.service");
+const { schemaLibrary } = require("../../services/schema-library.service");
 const { boards } = require("../../services/boards.service");
 const { review } = require("../../services/review.service");
 const { setup } = require("../../services/setup.service");
@@ -342,6 +343,18 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * @param {import("express").Request} req 已认证管理员，body 只能含本人模板动作、名称、标识、版本与标量字段。
+ * @param {import("express").Response} res 返回个人配置，禁止缓存。
+ * @returns {Promise<void>} 仅保存本人模板。无建表和授权副作用，权限及版本错误交统一处理。
+ */
+router.post("/schema-library", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 30, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "SCHEMA_LIBRARY_BUSY", message: "模板操作频繁，请稍后重试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await schemaLibrary(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * @param {import("express").Request} req 当前会话与表，个人分组或单条讨论动作。

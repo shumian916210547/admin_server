@@ -902,6 +902,7 @@ async function verifyViews(admin, other, page, company, route) {
   const username = `reader-${crypto.randomUUID()}`;
   const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
   const reader = await login(username, password);
+  if (process.env.ADMIN_TEST_COMPOSER === "1") await require("./library-check")({ api, admin, other, reader, company, account });
   if (process.env.ADMIN_TEST_SETUP === "1") {
     const send = (client, action, values = {}, csrf = true) => api(client, "/api/account/setup", {
       method: "POST", csrf, body: { ...values, action },
