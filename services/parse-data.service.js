@@ -831,27 +831,70 @@ async function createRecord(auth, classNameInput, attributes) {
   return serialize(record, className);
 }
 
-async function updateRecord(auth, classNameInput, id, attributes) {
+/**
+ * 对业务行先取得互斥锁，再按现有企业与组织范围读回。旧调用可以省略时间，平台类沿用原流程。
+ * @param {object} auth 操作已授权的会话。
+ * @param {string} className 受控表名。
+ * @param {string} id 行标识。
+ * @param {string|undefined} expected 列表返回的 updatedAt 原始 ISO 字符串，不能为 null。
+ * @param {Function} write 接受已校验 Parse.Object 和可选锁断言的异步回调。
+ * @returns {Promise<unknown>} 透传写入结果。越界 404，版本格式错误 400，过期 409，不返回行内容。
+ */
+async function writeScoped(auth, className, id, expected, write) {
+  /** @param {Function} [ensureHeld] 锁状态断言。 @returns {Promise<unknown>} 重读授权范围，匹配版本后才调用 write。 */
+  async function perform(ensureHeld) {
+    const record = await getScopedRecord(auth, className, id);
+    if (expected !== undefined) {
+      if (typeof expected !== "string" || expected.length !== 24 || !Number.isFinite(Date.parse(expected)) ||
+          new Date(expected).toISOString() !== expected) throw badRequest("记录版本格式无效");
+      if (record.updatedAt?.toISOString() !== expected) {
+        throw new HttpError(409, "ROW_CHANGED", "记录已被修改，请核对最新内容后再提交");
+      }
+    }
+    ensureHeld?.();
+    return write(record, ensureHeld);
+  }
+  if (className.startsWith("_") || PROTECTED_SCHEMA_CLASSES.has(className)) return perform();
+  return require("./row-guard.service").guardRow(auth, className, id, perform);
+}
+
+/**
+ * @param {object} auth 认证会话。
+ * @param {string} classNameInput 表名。
+ * @param {string} id 记录标识。
+ * @param {object} attributes 仅本次要写入的属性。
+ * @param {string} [expected] 编辑前的版本。
+ * @returns {Promise<object>} 检查编辑许可与引用范围后保存。禁止写入时抛出 403 或 404。
+ */
+async function updateRecord(auth, classNameInput, id, attributes, expected) {
   const className = ensureClassName(classNameInput);
   await authorizeAction(auth, className, "edit");
   if (className === "_User" && !auth.isAdmin && id !== auth.userId) throw forbidden();
 
-  const record = await getScopedRecord(auth, className, id);
-  const safeAttributes = await sanitizeAttributes(className, attributes, auth, "update");
-  await applyOrganizationWriteScope(auth, className, safeAttributes, record);
-  setAttributes(record, safeAttributes);
-  await record.save(null, master);
-  return serialize(record, className);
+  return writeScoped(auth, className, id, expected, async (record, ensureHeld) => {
+    const safeAttributes = await sanitizeAttributes(className, attributes, auth, "update");
+    await applyOrganizationWriteScope(auth, className, safeAttributes, record);
+    setAttributes(record, safeAttributes);
+    ensureHeld?.();
+    await record.save(null, master);
+    return serialize(record, className);
+  });
 }
 
-async function deleteRecord(auth, classNameInput, id) {
+/**
+ * @param {object} auth 认证会话。
+ * @param {string} classNameInput 表名。
+ * @param {string} id 记录标识。
+ * @param {string} [expected] 确认删除前的版本。
+ * @returns {Promise<void>} 检查删除授权后删除当前版本。禁止自删、越界或过期操作。
+ */
+async function deleteRecord(auth, classNameInput, id, expected) {
   const className = ensureClassName(classNameInput);
   await authorizeAction(auth, className, "remove");
   if (className === "_User" && id === auth.userId) {
     throw forbidden("You cannot delete your own account");
   }
-  const record = await getScopedRecord(auth, className, id);
-  await record.destroy(master);
+  await writeScoped(auth, className, id, expected, (record) => record.destroy(master));
 }
 
 function privateClp() {

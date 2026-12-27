@@ -348,6 +348,29 @@ async function verifyDynamicQuery(admin, other, page) {
   assert.equal(found.data.count, 2);
   assert.deepEqual(found.data.data.map((item) => item.amount), [-1.25, 0]);
   assert.deepEqual(found.data.sort, query.sort);
+  if (process.env.ADMIN_TEST_EDITING === "1") {
+    const row = found.data.data[1];
+    const target = `/api/data/${className}/${row.objectId}`;
+    const body = { attributes: { name: "版本验证" }, ifUpdatedAt: row.updatedAt };
+    assert.equal((await api(other, target, { method: "PUT", body })).status, 404);
+    assert.equal((await api(admin, target, { method: "PUT", body, csrf: false })).status, 403);
+    for (const bad of [null, 0, [], "2025-01-01", "2025-02-31T00:00:00.000Z"]) {
+      assert.equal((await api(admin, target, { method: "PUT", body: { ...body, ifUpdatedAt: bad } })).status, 400);
+    }
+    const attempts = await Promise.all([1, 2].map(() => api(admin, target, { method: "PUT", body })));
+    assert.deepEqual(attempts.map((item) => item.status).sort(), [200, 409]);
+    const saved = attempts.find((item) => item.status === 200).data;
+    assert.notEqual(saved.updatedAt, row.updatedAt);
+    for (const method of ["PUT", "DELETE"]) {
+      const stale = await api(admin, target, { method, body });
+      assert.equal(stale.status, 409);
+      assert.equal(stale.code, "ROW_CHANGED");
+    }
+    const restored = await api(admin, target, { method: "PUT", body: { attributes: { name: row.name }, ifUpdatedAt: saved.updatedAt } });
+    assert.equal(restored.status, 200);
+    assert.equal(restored.data.amount, 0);
+    console.log("PASS 同版并发恰一成功，过期改删、非法版本、跨企业和 CSRF 拒绝，零值未改");
+  }
   if (process.env.ADMIN_TEST_ANALYSIS === "1") {
     const endpoint = "/api/data/analysis/snapshot";
     const body = { ...query, columns: ["amount"] };

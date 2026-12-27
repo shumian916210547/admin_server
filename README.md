@@ -1,5 +1,9 @@
 # Shumian Admin Server · Secure Express BFF
 
+> **最新正式版**（2026-12-26 PST 核对）　[API v1.9.0 使用文档](https://github.com/shumian916210547/admin_server/blob/v1.9.0/README.md) · [Web v0.10.0 使用文档](https://github.com/shumian916210547/vue_admin/blob/v0.10.0/README.md)
+>
+> **master 可能包含未发布功能。** 两仓 package 版本与正式版相同时，功能也可能不同。例如个人排期和日历下载在这对标签之后加入。按标签安装请对照上述文档，使用主干请同时记录两个提交号。
+
 [![API CI](https://github.com/shumian916210547/admin_server/actions/workflows/ci.yml/badge.svg)](https://github.com/shumian916210547/admin_server/actions/workflows/ci.yml)
 
 Shumian Vue Admin 的后端服务。当前运行架构是 **Express BFF + 内网 Parse Server + PostgreSQL**：浏览器只访问 `/api`，服务端负责会话、CSRF、RBAC、Company 租户边界、Schema 操作、协同文档和受控文件上传。
@@ -10,6 +14,7 @@ Shumian Vue Admin 的后端服务。当前运行架构是 **Express BFF + 内网
 
 ## 当前能力
 
+- 动态业务表支持连续录入、从本页参考行补空、改动核对与过期冲突处理。请配套升级两仓，详见 [业务表单](docs/SYSTEM_USAGE.md#业务表单与版本核对)。
 - 摄像头独立模块：`/api/camera-workspace` 维护公司/组织/门店、成员组织范围、批量设备归属、个人1–16屏视图与脱敏审计；页面RBAC与视频组织范围同时生效。`CAMERA_MAX_LIVE_STREAMS=32` 为预览/设备回放独立额度，`CAMERA_MAX_STREAMS=8` 为服务器录像额度。升级执行 `npm run migrate:camera` 后重启，详见 [独立模块指南](docs/CAMERA_WORKSPACE_GUIDE.md)。
 
 - 局域网 IPC：`/api/cameras` 提供设备与封面管理、WS-Discovery、ONVIF 媒体探测、RTSP 转 H.264 HLS、服务器分段录像/Range 回放，以及 Profile G/海康/大华设备历史回放。凭据 AES-GCM 加密，媒体逐请求校验 RBAC、Company 和流所属用户。部署需 FFmpeg、`CAMERA_ENCRYPTION_KEY` 与 `npm run migrate:camera`；`CAMERA_STORAGE_DIR`、`CAMERA_ALLOWED_CIDRS`、`CAMERA_MAX_STREAMS`、`CAMERA_MAX_STORAGE_MB`、`CAMERA_RETENTION_DAYS` 见 `.env.example`。`npm run test:camera` 执行隔离回归，完整步骤和品牌限制见 [IPC 指南](docs/IPC_CAMERA_GUIDE.md)。

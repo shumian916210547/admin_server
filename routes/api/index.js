@@ -1081,7 +1081,7 @@ router.put(
   "/data/:className/:id",
   csrfGuard,
   asyncHandler(async (req, res) => {
-    const record = await updateRecord(req.auth, req.params.className, req.params.id, req.body?.attributes);
+    const record = await updateRecord(req.auth, req.params.className, req.params.id, req.body?.attributes, req.body?.ifUpdatedAt);
     res.json({ data: record, requestId: req.requestId });
   })
 );
@@ -1090,7 +1090,7 @@ router.delete(
   "/data/:className/:id",
   csrfGuard,
   asyncHandler(async (req, res) => {
-    await deleteRecord(req.auth, req.params.className, req.params.id);
+    await deleteRecord(req.auth, req.params.className, req.params.id, req.body?.ifUpdatedAt);
     res.status(204).end();
   })
 );

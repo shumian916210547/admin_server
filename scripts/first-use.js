@@ -263,6 +263,10 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    if (process.env.ADMIN_TEST_EDITING === "1") {
+      await require("./entry-browser")({ page, width, button, dialog, click, fill, press, pick, field, submit });
+      measure("连续录入和版本冲突");
+    }
     if (process.env.ADMIN_TEST_INTAKE === "1") {
       const panel = page.getByRole("dialog", { name: "导入与质量" });
       const approve = () => click(page.locator(".el-message-box").getByRole("button", { name: "确认执行" }));
