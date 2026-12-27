@@ -66,9 +66,18 @@ module.exports = async function ackBrowser({ page, width, click, fill, button, d
   await fill(field("状态").locator("input"), "另存的草稿");
   await dialog().getByLabel("核对字段").selectOption({ label: "名称" });
   const check = button("核对列表", dialog());
-  await page.route("**/api/data/query", route => route.abort("failed"), { times: 1 });
-  await click(check);
-  await dialog().getByText(/核对未完成/).waitFor();
+  for (let retry = 1; retry <= 2; retry++) {
+    await page.route("**/api/data/query", route => route.abort("failed"), { times: 1 });
+    const failed = page.waitForEvent("requestfailed", req => req.url().endsWith("/api/data/query"));
+    await click(check);
+    await failed;
+    await dialog().getByText(/核对未完成/).waitFor();
+    assert.equal(writes, 1);
+    assert.equal(await field("状态").locator("input").inputValue(), "另存的草稿");
+    assert(await button("确认", dialog()).isDisabled());
+    assert(await button("保存并继续", dialog()).isDisabled());
+  }
+  console.log("PASS 连续两次只读核对断网，输入未丢失、两种保存入口仍锁定、写请求一次", width);
   const lookup = read();
   await click(check);
   await dialog().getByText("当前范围匹配 1 条").waitFor();
