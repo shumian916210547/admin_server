@@ -15,6 +15,7 @@ async function main() {
     await pool.query(await readFile(require.resolve("../migrations/workspace/004_history.sql"), "utf8"));
     await pool.query(await readFile(require.resolve("../migrations/workspace/005_roles.sql"), "utf8"));
     await pool.query(await readFile(require.resolve("../migrations/workspace/006_access.sql"), "utf8"));
+    await pool.query(await readFile(require.resolve("../migrations/workspace/007_threads.sql"), "utf8"));
     console.log("个人工作区迁移完成");
   } catch {
     console.error("个人工作区迁移失败，请检查数据库连接及建表权限");

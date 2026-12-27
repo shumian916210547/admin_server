@@ -432,7 +432,7 @@ async function verifyDynamicQuery(admin, other, page) {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
-  if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
+  if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_RECORDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
   if (process.env.ADMIN_TEST_ANALYSIS === "1") {
     // 仅在隔离集群填充，先核对恰好 500 条，再验证 501 条不会返回截断结果。
     const data = { className, columns: ["amount"], filters: [{ field: "name", operator: "equalTo", value: "核对容量" }] };
@@ -828,6 +828,90 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await setRole(["permission:query"])).status, 200);
     console.log("PASS 权限自查、拒绝跨企与越权、变更意愿、竞争决策、批准不授权、实际岗位变更核验、到期和快照漂移、交回与拒绝");
   }
+  if (process.env.ADMIN_TEST_RECORDS === "1") {
+    const className = "PublishRegression";
+    const send = (client, action, values = {}, csrf = true) => api(client, "/api/records", {
+      method: "POST", csrf, body: { className, keys: ["name", "amount"], ...values, action },
+    });
+    const existing = (await api(reader, "/api/data/query", { method: "POST", body: { className, limit: 1 } })).data.data[0];
+    const rowId = existing.objectId;
+    const version = existing.updatedAt;
+    const pin = { revision: 0, rowId, version, group: "待办" };
+    assert.equal((await send({}, "folder")).status, 401);
+    assert.equal((await send(reader, "policy", {}, false)).status, 403);
+    assert.equal((await send(other, "folder")).status, 404);
+    assert.equal((await send(reader, "pin", { ...pin, rowId: "missing" })).status, 404);
+    assert.equal((await send(reader, "pin", { ...pin, version: "" })).status, 409);
+    for (const keys of [["company"], ["bad"], ["name", "name"]]) assert.equal((await send(reader, "folder", { keys })).status, 400);
+    assert.equal((await send(reader, "pin", pin)).status, 200);
+    assert.equal((await send(reader, "pin", pin)).status, 409);
+    assert.equal((await send(admin, "folder")).data.entries.length, 0);
+    const entry = (await send(reader, "folder")).data.entries[0];
+    assert.deepEqual(entry.values.map((v) => v.text), [existing.name, String(existing.amount)]);
+    assert.equal(entry.changed, false);
+    const move = { id: entry.id, group: "重点", revision: 1, version };
+    assert.equal((await send(reader, "move", move)).status, 200);
+    const source = await new Parse.Query(className).get(rowId, master);
+    await source.save({ name: existing.name }, master);
+    const changed = (await send(reader, "folder")).data.entries[0];
+    assert.equal(changed.group, "重点");
+    assert.equal(changed.changed, true);
+    assert.equal((await send(reader, "seen", { ...move, revision: 2 })).status, 409);
+    assert.equal((await send(reader, "seen", { ...move, revision: 2, version: changed.version })).status, 200);
+    assert.equal((await send(reader, "folder")).data.entries[0].changed, false);
+    assert.equal((await send(reader, "unpin", { ...move, revision: 3 })).status, 200);
+    const toggle = { revision: 0, enabled: true };
+    const post = { rowId, policy: 1, revision: 0, text: "库存异常", version: changed.version };
+    assert.equal((await send(reader, "post", post)).status, 403);
+    assert.equal((await send(reader, "toggle", toggle)).status, 403);
+    assert.equal((await send(admin, "toggle", toggle)).status, 200);
+    assert.equal((await send(admin, "toggle", toggle)).status, 409);
+    assert.equal((await send(reader, "post", { ...post, text: "  " })).status, 400);
+    assert.equal((await send(reader, "post", { ...post, version })).status, 409);
+    const race = await Promise.all([send(reader, "post", post), send(reader, "post", post)]);
+    assert.deepEqual(race.map((response) => response.status).sort(), [200, 409]);
+    const first = (await send(admin, "discussion", post)).data.posts[0];
+    assert.equal(first.mine, false);
+    assert.equal(first.text, post.text);
+    assert.equal((await send(other, "discussion", post)).status, 404);
+    assert.equal((await send(reader, "resolve", { ...post, revision: 1 })).status, 403);
+    assert.equal((await send(admin, "post", { ...post, text: "跟进中", revision: 1 })).status, 200);
+    const reply = (await send(reader, "discussion", post)).data.posts[1];
+    assert.equal((await send(reader, "redact", { ...post, id: reply.id, revision: 2 })).status, 403);
+    assert.equal((await send(admin, "resolve", { ...post, revision: 2 })).status, 200);
+    assert.equal((await send(reader, "post", { ...post, revision: 3 })).status, 403);
+    assert.equal((await send(reader, "redact", { ...post, id: first.id, revision: 3 })).status, 200);
+    assert(!JSON.stringify((await send(admin, "discussion", post)).data).includes(post.text));
+    assert.equal((await send(admin, "reopen", { ...post, revision: 4 })).status, 200);
+    assert.equal((await send(admin, "toggle", { revision: 1, enabled: false })).status, 200);
+    assert.equal((await send(reader, "discussion", post)).status, 403);
+    console.log("PASS 私人分组、版本变化与重新核对、列限制、跨企、CSRF、讨论开关与并发、代撤拒绝、结清重开、撤回无原文");
+    const scoped = "FolderOrganizationTest";
+    await new Parse.Schema(scoped).addString("name").addPointer("company", "Company").addPointer("organization", "Organization").save(master);
+    require("../services/parse-data.service").clearSchemaCache();
+    await new Parse.Object("Schema").save({ company, name: scoped, nickName: "组织记录夹", fields: {
+      name: { type: "String", isTable: true, editComponent: "ElInput", chineseName: "名称" },
+    } }, master);
+    const areas = [];
+    for (const name of ["甲组", "乙组"]) {
+      const created = await api(admin, "/api/organization/nodes", { method: "POST", body: { name, type: "headquarters" } });
+      assert.equal(created.status, 201);
+      areas.push(await new Parse.Query("Organization").get(created.data.objectId, master));
+    }
+    const row = await new Parse.Object(scoped).save({ company, name: "原组织资料", organization: areas[0] }, master);
+    const item = { className: scoped, keys: ["name"], rowId: row.id, version: row.updatedAt.toISOString(), revision: 0, group: "甲组私有", policy: 1 };
+    assert.equal((await send(admin, "pin", item)).status, 200);
+    assert.equal((await send(admin, "toggle", { ...item, enabled: true })).status, 200);
+    assert.equal((await send(admin, "post", { ...item, text: "甲组内部说明" })).status, 200);
+    await row.save({ organization: areas[1] }, master);
+    assert.equal((await send(admin, "discussion", item)).data.posts.length, 0);
+    const hidden = (await send(admin, "folder", item)).data.entries[0];
+    assert.deepEqual(Object.keys(hidden).sort(), ["id", "unavailable"]);
+    await row.destroy(master);
+    assert.equal((await send(admin, "discussion", item)).status, 404);
+    assert.equal((await send(admin, "unpin", { ...item, id: hidden.id, revision: 1 })).status, 200);
+    console.log("PASS 同企业行换组织后原分组、行号与讨论均不可见，删除后不可重开，失效引用可移除");
+  }
   if (process.env.ADMIN_TEST_INTAKE === "1") await verifyIntake(admin, other, reader);
   if (process.env.ADMIN_TEST_GOVERNANCE === "1") {
     const context = await browser.newContext({ storageState: await page.context().storageState(), reducedMotion: "reduce", serviceWorkers: "block" });
@@ -851,6 +935,12 @@ async function verifyViews(admin, other, page, company, route) {
   }
   account.unset("role");
   await account.save(null, master);
+  if (process.env.ADMIN_TEST_RECORDS === "1") {
+    for (const action of ["folder", "policy", "discussion"]) {
+      assert.equal((await api(reader, "/api/records", { method: "POST", body: { action, className: "PublishRegression" } })).status, 403);
+    }
+    console.log("PASS 撤岗后原会话不能再读记录夹和讨论");
+  }
   if (process.env.ADMIN_TEST_ACCESS === "1") {
     assert.equal((await api(reader, "/api/access", { method: "POST", body: { action: "inspect", pageId: route.id } })).status, 403);
     assert.equal((await api(reader, "/api/access", { method: "POST", body: { action: "comparison", pageId: route.id } })).status, 403);
@@ -1363,7 +1453,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
-    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_RECORDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);

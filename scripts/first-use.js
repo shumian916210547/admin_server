@@ -60,11 +60,21 @@ module.exports = async function firstUse(browser) {
     page.setDefaultTimeout(20000);
     page.on("pageerror", (error) => errors.push(error.name));
     await page.goto(origin + "/login");
+    /** @returns {Promise<number>} 通过浏览器资源时间线检查受保护页面布局的请求次数。 */
+    const layouts = () => page.evaluate(() => performance.getEntriesByType("resource").filter((entry) => /[/]assets[/]Layout-[^/]+[.]js$/.test(entry.name)).length);
+    if (process.env.ADMIN_TEST_SPLIT === "1") {
+      await page.getByLabel("账号").waitFor();
+      assert.equal(await layouts(), 0);
+    }
     await fill(page.getByLabel("账号"), username);
     await fill(page.getByLabel("密码"), secret);
     await click(button("登录"));
     await page.waitForURL(/\/home$/);
     await page.getByRole("region", { name: "我的工作台" }).waitFor();
+    if (process.env.ADMIN_TEST_SPLIT === "1") {
+      assert.equal(await layouts(), 1);
+      console.log("PASS 受保护布局在登录后首次加载");
+    }
   }
   /** @param {string} route 当前用户授权站内路径。 @returns {Promise<void>} 通过顶栏菜单检索进入，不注入路由。 */
   async function navigate(route) {
@@ -365,6 +375,16 @@ module.exports = async function firstUse(browser) {
       await press("Escape");
       await dialog().waitFor({ state: "hidden" });
     }
+    const records = process.env.ADMIN_TEST_RECORDS === "1";
+    if (records) {
+      await click(button("记录夹与讨论"));
+      await click(button("逐行讨论", dialog()));
+      await click(button("启用本表讨论", dialog()));
+      await click(button("确定操作"));
+      await button("停用本表讨论", dialog()).waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+    }
     const reviewing = process.env.ADMIN_TEST_FLOW === "1";
     const approver = page;
     /** @returns {Promise<void>} 仅确认明确呈现的复核动作。 */
@@ -378,12 +398,76 @@ module.exports = async function firstUse(browser) {
       await dialog().getByText(/当前配置版本 1/).waitFor();
       await press("Escape");
       await dialog().waitFor({ state: "hidden" });
-    } else await page.close();
+    } else if (!records) await page.close();
     await login("ledger-reader", password);
     await navigate(target);
     const table = page.locator(".common-table__data");
     await table.getByText("支架", { exact: true }).first().waitFor();
     for (const label of ["新建", "修改", "删除"]) assert.equal(await button(label).count(), 0);
+    if (records) {
+      /** @param {string} name 本页物料名称。 @returns {Promise<void>} 在正式界面通过当前可见值选择。 */
+      const pickRow = async (name) => {
+        const list = dialog().getByLabel("选择本页行");
+        const option = list.locator("option").filter({ hasText: name });
+        await option.waitFor({ state: "attached" });
+        await list.selectOption(await option.getAttribute("value"));
+      };
+      await click(button("记录夹与讨论"));
+      for (const [index, name] of ["垫片","螺母"].entries()) {
+        await pickRow(name);
+        await fill(dialog().getByLabel("保存分组名"), "日常核对");
+        await click(button("收入记录夹", dialog()));
+        await dialog().getByText(`显示 ${index+1} / ${index+1} 项`).waitFor();
+      }
+      const checklist = dialog().getByLabel(/加入对照/);
+      await click(checklist.nth(0));
+      await click(checklist.nth(1));
+      await click(dialog().getByLabel("只看差异"));
+      await dialog().getByText("库存 · 有差异").waitFor();
+      assert.equal(await dialog().getByText(/状态 · 相同/).count(), 0);
+      assert(await dialog().locator(".folder").evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `folder-${width}.png`) });
+      await click(button("移动分组", dialog()).first());
+      await fill(page.locator(".el-message-box:visible input"), "重点");
+      await click(button("确认移动"));
+      await dialog().getByText("重点 · 已核对").waitFor();
+      await click(button("逐行讨论", dialog()));
+      await pickRow("垫片");
+      assert.equal(await button("停用本表讨论",dialog()).count(), 0);
+      await fill(dialog().getByLabel("记录留言"), "请核查库位");
+      await click(button("发布留言", dialog()));
+      await dialog().getByText("请核查库位").waitFor();
+      const member = page;
+      page = approver;
+      await click(button("记录夹与讨论"));
+      await dialog().getByText("显示 0 / 0 项").waitFor();
+      await click(button("逐行讨论", dialog()));
+      await pickRow("垫片");
+      await dialog().getByText("请核查库位").waitFor();
+      await fill(dialog().getByLabel("记录留言"), "库位已核实");
+      await click(button("发布留言", dialog()));
+      await dialog().getByText("库位已核实").waitFor();
+      await click(button("结清讨论", dialog()));
+      await button("重新打开讨论", dialog()).waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+      if (!reviewing) await page.close();
+      page = member;
+      await click(button("刷新内容", dialog()));
+      await dialog().getByText("库位已核实").waitFor();
+      await dialog().getByText(/已结清 ·/).waitFor();
+      assert.equal(await button("发布留言", dialog()).count(), 0);
+      assert.equal(await button("撤回留言", dialog()).count(), 1);
+      assert(await dialog().locator(".folder").evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `discussion-${width}.png`) });
+      await click(button("撤回留言", dialog()));
+      await click(button("确定操作"));
+      await dialog().getByText(/已撤回 ·/).waitFor();
+      assert.equal(await dialog().getByText("请核查库位").count(), 0);
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+      console.log("PASS 记录夹私有分组、对照差异、逐行双账号回复与结清、撤回");
+    }
     if (reviewing) {
       await click(button("业务复核"));
       await click(button("发起复核", dialog()));
@@ -567,6 +651,19 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__filters").waitFor();
       await click(button("收起筛选 · 1 项"));
     }
+    if (records) {
+      await click(button("记录夹与讨论"));
+      await dialog().getByText("显示 2 / 2 项").waitFor();
+      await dialog().getByLabel("按分组筛选").selectOption("日常核对");
+      await dialog().getByText("显示 1 / 2 项").waitFor();
+      assert.equal(await dialog().getByText(/更新日期 ·/).count(), 0);
+      await click(button("移出记录夹", dialog()));
+      await click(button("确定操作"));
+      await dialog().getByText("显示 1 / 1 项").waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+      console.log("PASS 第二浏览器按原记录分组恢复、隐藏列不显示、移除个人引用不改业务行");
+    }
     const view = await page.request.get(origin + "/api/account/views/MaterialLedger");
     assert.equal(view.status(), 200);
     assert.equal((await view.json()).data.items.length, 1);
@@ -681,6 +778,12 @@ module.exports = async function firstUse(browser) {
       await click(button("登记复查", dialog()));
       await click(button("比对现行权限", dialog()));
       await dialog().getByText("与登记一致").waitFor();
+      const record = dialog().locator("article").first();
+      await record.getByText(/库存只读操作员/).waitFor();
+      await record.getByText(/物料台账 · 需要调整/).waitFor();
+      await click(record.getByText("核对标识"));
+      await record.getByText(/MaterialLedger · 成员/).waitFor();
+      await click(record.getByText("核对标识"));
       const layout = () => dialog().locator(".access").evaluate((box) => box.scrollWidth <= box.clientWidth + 1);
       assert(await layout());
       if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `access-${width}.png`) });
