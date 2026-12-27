@@ -316,10 +316,26 @@ async function allowedFields(className) {
   return new Set(Object.keys(schema.fields || {}));
 }
 
+/**
+ * @param {object} query 服务端固定类型的单项查询，结果仅在本次身份验证内使用。
+ * @param {string} id 已从会话或受信指针解析的标识。
+ * @returns {Promise<object|null>} 真实不存在时返回空。读取故障拒绝请求并标记暂时不可用，避免误判注销或降权。
+ */
+async function authObject(query, id) {
+  try { return await query.get(id, master); }
+  catch (error) {
+    if (error?.code === Parse.Error.OBJECT_NOT_FOUND) return null;
+    throw new HttpError(503, "AUTH_LOOKUP_UNAVAILABLE", "暂时无法核验会话，请稍后重试");
+  }
+}
+
+/**
+ * @param {string} userId 已签名会话或受控诊断目标。 @returns {Promise<object>} 重新读取企业、岗位和账号状态。
+ * 只取原始指针，用单独的实时查询判定企业与岗位，不展开管理员账号、角色子路由或跨企业引用。
+ */
 async function getAuthContext(userId) {
   const userQuery = new Parse.Query(Parse.User);
-  userQuery.include(["company", "role"]);
-  const user = await userQuery.get(userId, master).catch(() => null);
+  const user = await authObject(userQuery, userId);
   if (!user || user.get("isDelete") === true) {
     throw unauthorized("Your account is unavailable");
   }
@@ -332,16 +348,16 @@ async function getAuthContext(userId) {
   if (!companyId) throw forbidden("Your account is not assigned to a company");
 
   const companyQuery = new Parse.Query("Company");
-  companyQuery.include("admin");
-  const company = await companyQuery.get(companyId, master).catch(() => null);
+  companyQuery.select("name", "admin");
+  const company = await authObject(companyQuery, companyId);
   if (!company) throw forbidden("Your company is unavailable");
 
   let roleId = objectId(user.get("role"));
   let role = null;
   if (roleId) {
     const roleQuery = new Parse.Query("Role");
-    roleQuery.includeAll();
-    role = await roleQuery.get(roleId, master).catch(() => null);
+    roleQuery.select("company", "name", "systemKey", "module", "positionManaged");
+    role = await authObject(roleQuery, roleId);
     if (!role || objectId(role.get("company")) !== companyId) {
       role = null;
       roleId = null;
