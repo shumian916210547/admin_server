@@ -885,6 +885,14 @@ async function updateOrganizationMember(auth, userId, input) {
  */
 async function resolveAccessibleOrganizationIds(auth) {
   if (auth?.isAdmin) return null;
+  const rootIds = memberRoots(auth);
+  if (!rootIds.length) return [];
+  const index = await organizationIndex(auth.companyId);
+  return covered(rootIds, index);
+}
+
+/** @param {object} auth 已登录或管理员正在诊断的普通成员。 @returns {string[]} 优先显式范围，再关联组织，最后主组织。 */
+function memberRoots(auth) {
   const user = auth?.user;
   const configuredScopeIds = (user?.get("organizationScopes") || []).map(pointerId).filter(Boolean);
   const associatedOrganizationIds = (user?.get("organizationIds") || []).map(pointerId).filter(Boolean);
@@ -896,9 +904,12 @@ async function resolveAccessibleOrganizationIds(auth) {
       : primaryOrganizationId
         ? [primaryOrganizationId]
         : [];
-  if (!rootIds.length) return [];
+  return rootIds;
+}
 
-  const records = await listTenantRecords(ORGANIZATION_CLASS, auth.companyId, ["parent"]);
+/** @param {string} companyId 来自可信身份。 @returns {Promise<object>} 本次请求的启用节点及父子索引，不跨企业或请求复用。 */
+async function organizationIndex(companyId) {
+  const records = await listTenantRecords(ORGANIZATION_CLASS, companyId, ["parent"]);
   const activeIds = new Set(records.filter((record) => record.get("isActive") !== false).map((record) => record.id));
   const childrenByParent = new Map();
   for (const record of records) {
@@ -910,6 +921,11 @@ async function resolveAccessibleOrganizationIds(auth) {
     childrenByParent.set(parentId, children);
   }
 
+  return { activeIds, childrenByParent };
+}
+
+/** @param {string[]} rootIds 个人范围根节点。 @param {object} index 当次企业目录。 @returns {string[]} 去重有效范围，处理历史环。 */
+function covered(rootIds, { activeIds, childrenByParent }) {
   const pending = rootIds.filter((id) => activeIds.has(id));
   const accessibleIds = new Set();
   for (let index = 0; index < pending.length; index += 1) {
@@ -919,6 +935,28 @@ async function resolveAccessibleOrganizationIds(auth) {
     pending.push(...(childrenByParent.get(currentId) || []));
   }
   return [...accessibleIds];
+}
+
+/**
+ * @param {object} auth 已认证企业管理员。 @param {string[]} requested 明确核对的精确组织集合，空数组表示仅统计数量。
+ * @returns {Promise<Function>} 一次名单共用只读目录。非法或停用节点拒绝，不向调用者提供身份切换或写入路径。
+ */
+async function areaInspector(auth, requested) {
+  assertSystemAdministrator(auth);
+  if (!Array.isArray(requested) || requested.length > 30 || new Set(requested).size !== requested.length) {
+    throw badRequest("请核对最多 30 个不同的组织");
+  }
+  const index = await organizationIndex(auth.companyId);
+  if (!requested.every(id => index.activeIds.has(id))) throw badRequest("请刷新组织后重新选择");
+  const expected = new Set(requested);
+  /** @param {object} target 已核验普通成员。 @returns {object} 仅本企业差异与总数，额外组织至多列出前三十个。 */
+  return function inspect(target) {
+    if (target.isAdmin || target.companyId !== auth.companyId) throw forbidden();
+    const actual = new Set(covered(memberRoots(target), index));
+    if (!requested.length) return { areas: actual.size };
+    const extra = [...actual].filter(id => !expected.has(id)).sort();
+    return { areas: actual.size, comparison: { missing: requested.filter(id => !actual.has(id)), extra: extra.slice(0,30), excess: extra.length } };
+  };
 }
 
 /**
@@ -943,5 +981,6 @@ module.exports = {
   updateOrganizationMember,
   listOrganizationMembers,
   resolveAccessibleOrganizationIds,
+  areaInspector,
   canManageOrganization,
 };

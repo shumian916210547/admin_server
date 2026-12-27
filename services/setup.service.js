@@ -3,7 +3,7 @@ const Parse = require("parse/node");
 const { badRequest, forbidden, notFound } = require("../lib/http-error");
 const { preferences } = require("./workspace-db.service");
 const { businessFields, getAuthContext, pointer, master, objectId, isOrganizationScopedClass, readRolePermissions } = require("./parse-data.service");
-const { resolveAccessibleOrganizationIds } = require("./organization.service");
+const { resolveAccessibleOrganizationIds, areaInspector } = require("./organization.service");
 
 /** @param {object} auth 企业管理员。 @param {string} type 固定表名。 @returns {Parse.Query} 已绑定企业的元数据查询，不访问业务行。 */
 function tenant(auth, type) {
@@ -27,19 +27,20 @@ async function inspectPage(auth, name) {
   ]);
   const safe = (path) => typeof path === "string" && /^[A-Za-z0-9][A-Za-z0-9_/-]*$/.test(path);
   const mounted = !["home", "personalCenter", "404"].includes(menus[0]?.get("path")) && page.get("menu") === true && safe(page.get("path")) && menus.length === 1 && safe(menus[0].get("path"));
-  return { name, title: String(page.get("name") || name).slice(0, 80), pageId: page.id, scoped, mounted,
+  return { name, title: String(page.get("name") || name).slice(0, 80), pageId: page.id, scoped, areaReview: scoped, mounted,
     path: mounted ? "/" + menus[0].get("path") + "/" + page.get("path") : "",
     problem: mounted ? "" : "请确认页面及模块菜单均已显示，路径有效且只有一个可见挂载" };
 }
 
 /**
  * @param {object} auth 企业管理员。 @param {object} page 当前企业生成页检查结果。 @param {string} id 待检查的普通成员标识。
+ * @param {object} [batch] 仅本次名单的同企业用户状态、组织索引和岗位按钮。
  * @returns {Promise<object>} 仅输出当前四项权限、菜单和组织范围的核对结果。无身份切换、令牌、业务行或成员资料。跨企 404。
  */
-async function diagnose(auth, page, id) {
+async function diagnose(auth, page, id, batch) {
   if (!page.pageId) throw badRequest("请先核对业务路由");
   if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw badRequest("请选择本企业成员");
-  const user = await tenant(auth, "_User").equalTo("objectId", id).select("isDelete", "frozenUntil").first(master);
+  const user = batch ? batch.members.get(id) : await tenant(auth, "_User").equalTo("objectId", id).select("isDelete", "frozenUntil").first(master);
   if (!user) throw notFound("找不到本企业成员");
   if (user.get("isDelete") === true) return { blocked: "成员已停用" };
   if (new Date(user.get("frozenUntil")).getTime() > Date.now()) return { blocked: "成员处于冻结期" };
@@ -54,15 +55,23 @@ async function diagnose(auth, page, id) {
   if (!target.role) return { blocked: "当前成员未分配有效岗位" };
   const listed = (target.role.get("module") || []).some((route) => objectId(route) === page.pageId);
   let permissions;
-  try { permissions = await readRolePermissions(target, page.name); }
+  // 成员仍逐一重查身份。仅在同一请求、页面、企业与已装载岗位菜单状态相同的情况下复用按钮读取。
+  const key = JSON.stringify([target.roleId, listed, target.role.get("positionManaged") === true]);
+  try {
+    permissions = batch?.buttons.get(key);
+    if (!permissions) {
+      permissions = await readRolePermissions(target, page.name);
+      batch?.buttons.set(key, permissions);
+    }
+  }
   catch (error) {
     if (error.status !== 403) throw error;
     permissions = new Set();
   }
   const actions = {};
   for (const code of ["query", "insert", "edit", "remove"]) actions[code] = permissions.has("permission:" + code);
-  const areas = page.scoped ? (await resolveAccessibleOrganizationIds(target)).length : null;
-  return { listed, actions, areas, ready: Boolean(page.mounted && listed && actions.query && areas !== 0) };
+  const scope = batch?.inspect ? batch.inspect(target) : { areas: page.scoped ? (await resolveAccessibleOrganizationIds(target)).length : null };
+  return { listed, actions, ...scope, ready: Boolean(page.mounted && listed && actions.query && scope.areas !== 0) };
 }
 
 /**
@@ -102,9 +111,16 @@ async function setup(auth, body) {
         ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id))) {
       throw badRequest("请选择一至八名不同成员");
     }
+    if (body.areaIds !== undefined && (!page.scoped || !Array.isArray(body.areaIds) || !body.areaIds.length)) {
+      throw badRequest("请选择组织范围业务表及要核对的组织");
+    }
+    const users = await tenant(auth, "_User").containedIn("objectId", ids).select("isDelete","frozenUntil").limit(ids.length).find(master);
+    const members = new Map(users.map(user => [user.id,user]));
+    if (!ids.every(id => members.has(id))) throw notFound("找不到本企业成员");
+    const inspect = page.scoped ? await areaInspector(auth, body.areaIds || []) : null;
+    const batch = { members, inspect, buttons: new Map() };
     const checks = [];
-    // 顺序执行，限制单次请求占用的数据库连接，任何跨企业成员使整批失败。
-    for (const id of ids) checks.push(await diagnose(auth, page, id));
+    for (const id of ids) checks.push(await diagnose(auth, page, id, batch));
     return { revision, page, checks };
   }
   if (action === "diagnose") {
