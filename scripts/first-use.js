@@ -312,6 +312,9 @@ module.exports = async function firstUse(browser) {
       await page.locator(".common-table__data").getByText(name, { exact: true }).first().waitFor();
     }
     measure("录入三条物料");
+    if (process.env.ADMIN_TEST_OPTIONS === "1") {
+      await require("./options-browser")({ page,width,button,dialog,click,fill,press,field,pick });
+    }
     if (process.env.ADMIN_TEST_ACK === "1") {
       await require("./ack-browser")({ page, width, click, fill, button, dialog, field, pick, press });
       assert.deepEqual(errors, []);
