@@ -40,6 +40,7 @@ const { authenticate } = require("../../middleware/authenticate");
 const { csrfGuard } = require("../../middleware/origin");
 const logger = require("../../lib/logger");
 const { multipartLimits } = require("../../lib/upload-limits");
+const { access } = require("../../services/access.service");
 const { boards } = require("../../services/boards.service");
 const { review } = require("../../services/review.service");
 const { setup } = require("../../services/setup.service");
@@ -340,6 +341,17 @@ router.post(
 );
 
 router.use(authenticate);
+
+/**
+ * @param {import("express").Request} req 当前身份、权限核验或流程操作。
+ * @param {import("express").Response} res 不缓存的结果。 @returns {Promise<void>} 仅写申请与复查，错误交统一中间件。
+ */
+router.post("/access", csrfGuard, rateLimit({
+  windowMs: 60_000, limit: 45, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error: { code: "ACCESS_BUSY", message: "请稍后再试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await access(req.auth, req.body), requestId: req.requestId });
+}));
 
 /**
  * 岗位视图及个人指标按用户限流，指标值仅按需计算。

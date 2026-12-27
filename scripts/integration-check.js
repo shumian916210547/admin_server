@@ -432,7 +432,7 @@ async function verifyDynamicQuery(admin, other, page) {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
-  if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
+  if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
   if (process.env.ADMIN_TEST_ANALYSIS === "1") {
     // 仅在隔离集群填充，先核对恰好 500 条，再验证 501 条不会返回截断结果。
     const data = { className, columns: ["amount"], filters: [{ field: "name", operator: "equalTo", value: "核对容量" }] };
@@ -756,6 +756,78 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(reader, "metrics")).data.items.length, 0);
     console.log("PASS 岗位发布管理员边界、跨企/CSRF、主动撤回与过期、指标隔离及区间求和、版本并发和清理");
   }
+  if (process.env.ADMIN_TEST_ACCESS === "1") {
+    const send = (client, action, values = {}, csrf = true) => api(client, "/api/access", {
+      method: "POST", csrf, body: { ...values, action },
+    });
+    const target = { person: account.id, pageId: route.id };
+    const foreign = (await api(other, "/api/auth/session")).data.user.objectId;
+    assert.equal((await send({}, "pages")).status, 401);
+    assert.equal((await send(reader, "pages", {}, false)).status, 403);
+    assert.equal((await send(reader, "pages", { person: foreign })).status, 403);
+    assert.equal((await send(reader, "inspect", { pageId: "missing" })).status, 403);
+    assert.equal((await send(admin, "pages", { person: foreign })).status, 404);
+    assert.equal((await send(admin, "pages")).status, 403);
+    for (const action of ["people", "certify", "certificates", "recheck"]) assert.equal((await send(reader, action)).status, 403);
+    assert((await send(admin, "people")).data.people.some((item) => item.id === account.id));
+    assert.equal((await send(reader, "pages")).data.pages[0].id, route.id);
+    const expected = (await send(reader, "inspect", target)).data;
+    assert.deepEqual(expected.actions, ["query"]);
+    assert.deepEqual((await send(admin, "inspect", target)).data, expected);
+    const captured = { ...target, revision: 0, expected };
+    assert.equal((await send(reader, "remember", captured)).status, 200);
+    assert.equal((await send(reader, "remember", captured)).status, 409);
+    assert.equal((await send(admin, "comparison", target)).status, 403);
+    assert.deepEqual((await send(reader, "comparison", target)).data.diff.gained, []);
+    assert.equal((await send(admin, "recheck", { id: "wrong" })).status, 400);
+    const submission = { ...target, expected, capability: "edit", note: "维护价格" };
+    assert.equal((await send(reader, "submit", { ...submission, expected: {} })).status, 409);
+    assert.equal((await send(reader, "submit", { ...submission, note: "\n" })).status, 400);
+    const ticket = (await send(reader, "submit", submission)).data;
+    assert.equal((await send(reader, "submit", submission)).status, 409);
+    const decision = { id: ticket.id, note: "按实际需要调整" };
+    assert.equal((await send(reader, "accepted", decision)).status, 403);
+    assert.equal((await send(admin, "cancelled", decision)).status, 404);
+    assert.equal((await send(other, "accepted", decision)).status, 404);
+    assert.equal((await send(other, "cases")).data.items.length, 0);
+    const race = await Promise.all([send(admin, "accepted", decision), send(admin, "accepted", decision)]);
+    assert.deepEqual(race.map((res) => res.status).sort(), [200, 409]);
+    assert.equal((await send(admin, "verified", decision)).status, 409);
+    assert.deepEqual((await send(reader, "inspect", target)).data, expected);
+    const assessment = { ...target, expected, days: 7, decision: "adjust", note: "待补编辑权" };
+    assert.equal((await send(admin, "certify", { ...assessment, days: 0 })).status, 400);
+    const cert = (await send(admin, "certify", assessment)).data;
+    assert.equal((await send(other, "recheck", cert)).status, 404);
+    assert.equal((await send(admin, "recheck", cert)).data.changed, false);
+    assert.equal((await send(admin, "certificates", { filter: "adjust" })).data.items.length, 1);
+    await require("../services/workspace-db.service").pool.query("UPDATE admin_workspace.certification SET due_at=now() WHERE id=$1", [cert.id]);
+    assert.equal((await send(admin, "certificates", { filter: "due" })).data.items.length, 1);
+    const setRole = (permissions) => api(admin, "/api/positions/" + role.data.objectId, {
+      method: "PUT", body: { name: "业务检索岗", pagePermissions: [{ routeId: route.id, permissions }] },
+    });
+    assert.equal((await setRole(["permission:query", "permission:edit"])).status, 200);
+    assert.equal((await send(admin, "verified", decision)).data.state, "verified");
+    assert.equal((await send(admin, "recheck", cert)).data.changed, true);
+    assert.equal((await send(admin, "certify", assessment)).status, 409);
+    const current = (await send(reader, "inspect", target)).data;
+    assert(current.actions.includes("edit"));
+    const personal = (await send(reader, "comparison", target)).data;
+    assert.deepEqual(personal.diff.gained, ["edit"]);
+    assert.equal(personal.diff.areas, undefined);
+    assert.equal((await send(reader, "forget", { ...target, revision: 1, expected: current })).data.diff, null);
+    console.log("PASS 个人基准拒绝代理与过期写入，只显示新增权项，支持清除");
+    assert.equal((await send(admin, "certify", { ...assessment, expected: current, decision: "retain" })).status, 200);
+    assert.equal((await send(admin, "certificates", { filter: "due" })).data.items.length, 0);
+    assert.equal((await send(admin, "certificates", { filter: "history" })).data.items.length, 2);
+    const giveBack = (await send(reader, "submit", { ...submission, expected: current })).data;
+    assert.equal((await send(reader, "cases", { filter: "open" })).data.items[0].requested, false);
+    assert.equal((await send(reader, "cancelled", giveBack)).status, 200);
+    assert.equal((await send(admin, "accepted", { ...decision, id: giveBack.id })).status, 409);
+    const rejected = (await send(reader, "submit", { ...submission, expected: current })).data;
+    assert.equal((await send(admin, "denied", { ...decision, id: rejected.id })).status, 200);
+    assert.equal((await setRole(["permission:query"])).status, 200);
+    console.log("PASS 权限自查、拒绝跨企与越权、变更意愿、竞争决策、批准不授权、实际岗位变更核验、到期和快照漂移、交回与拒绝");
+  }
   if (process.env.ADMIN_TEST_INTAKE === "1") await verifyIntake(admin, other, reader);
   if (process.env.ADMIN_TEST_GOVERNANCE === "1") {
     const context = await browser.newContext({ storageState: await page.context().storageState(), reducedMotion: "reduce", serviceWorkers: "block" });
@@ -779,6 +851,13 @@ async function verifyViews(admin, other, page, company, route) {
   }
   account.unset("role");
   await account.save(null, master);
+  if (process.env.ADMIN_TEST_ACCESS === "1") {
+    assert.equal((await api(reader, "/api/access", { method: "POST", body: { action: "inspect", pageId: route.id } })).status, 403);
+    assert.equal((await api(reader, "/api/access", { method: "POST", body: { action: "comparison", pageId: route.id } })).status, 403);
+    const items = (await api(admin, "/api/access", { method: "POST", body: { action: "certificates" } })).data.items;
+    assert.equal((await api(admin, "/api/access", { method: "POST", body: { action: "recheck", id: items[0].id } })).status, 403);
+    console.log("PASS 撤岗阻断权限快照重查与已登录本人自检");
+  }
   if (process.env.ADMIN_TEST_BOARDS === "1") {
     for (const action of ["shared", "measure", "metrics"]) {
       assert.equal((await api(reader, "/api/boards", { method: "POST", body: { className: "PublishRegression", action } })).status, 403);
@@ -1284,7 +1363,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
-    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_ANALYSIS === "1" || (process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);

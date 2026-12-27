@@ -143,3 +143,11 @@ flowchart LR
 `POST /api/boards` 使用 authenticate、csrfGuard、账户限流。岗位视图在私有工作区 005，企业管理员显式发布前核对岗位页面与查询权限；读取时再次使用真实公司与当前角色。停用或撤回不更改授权。个人指标用按公司、用户、表隔离的 preferences；每次按需调用受限分析，客户端不能提交聚合表达式。移除未授权配置不会删除业务记录。
 
 隔离环境运行 `ADMIN_TEST_BOARDS=1 npm run test:integration`，再增加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 检查管理员发布和操作员应用、设置指标、导出并回看业务行。
+
+### 权限中心
+
+`POST /api/access` 在会话认证之后，按企业与账号限流，要求 CSRF。本人快照只在现有工作区按用户和页面保存，更新时再查岗位、唯一动态路由、实际权限和组织范围，比较快照与 revision。管理员不能读成员的私有基准。
+
+006 新建变更与复查记录，撤销 PUBLIC 权限。唯一索引限制同企同人同页面同权项同时一件在办。状态转换使用含企业和原状态的条件更新，成员只能撤回本人待处理项。批准和结案分别要求仍待调整、实际已生效。仅管理员可登记他人结论。复查按人员与页面取最新登记，旧结论保留。查询 Parse 与写 PostgreSQL 没有跨服务锁，记录不能作为后续放行依据。成员、岗位、组织、业务页或数据授权均由原入口执行。
+
+隔离实例运行 `ADMIN_TEST_ACCESS=1 npm run test:integration`，覆盖跨企、撤岗、冲突、实际改权和恢复、过期复查。另加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 和 `ADMIN_TEST_WIDTH=390` 或 `1440`，通过管理员与只读成员的实际首页入口验收。
