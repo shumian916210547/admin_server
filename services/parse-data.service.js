@@ -1143,4 +1143,8 @@ module.exports = {
   clearSchemaCache,
   assertUserInTenant,
   authorizeAction,
+  applyOrganizationWriteScope,
+  isOrganizationScopedClass,
+  sanitizeAttributes,
+  setAttributes,
 };

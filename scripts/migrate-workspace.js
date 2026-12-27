@@ -10,6 +10,7 @@ const { pool } = require("../services/workspace-db.service");
 async function main() {
   try {
     await pool.query(await readFile(require.resolve("../migrations/workspace/001_preferences.sql"), "utf8"));
+    await pool.query(await readFile(require.resolve("../migrations/workspace/002_intake.sql"), "utf8"));
     console.log("个人工作区迁移完成");
   } catch {
     console.error("个人工作区迁移失败，请检查数据库连接及建表权限");
