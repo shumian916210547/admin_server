@@ -258,3 +258,5 @@ npm run test:collab-browser
 管理员可使用 `POST /api/schema/preflight` 检查不超过 32 个标量字段的草稿。需会话和 CSRF，仅读取元数据，最终建表仍独立鉴权。`ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_DRAFT=1 npm run test:integration` 验证完整向导与真实业务流程。
 
 企业管理员可从首页按需检查建表、菜单、岗位和成员配置，参考[企业配置检查](docs/SYSTEM_USAGE.md#首页的企业配置检查)。
+
+[数据核对](docs/SYSTEM_USAGE.md#从动态表格核对业务数据)支持按已提交条件查看统计、质量问题和记录差异。

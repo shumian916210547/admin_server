@@ -111,3 +111,9 @@ flowchart LR
 ### 企业配置检查
 
 `GET /api/governance/report` 位于 `authenticate` 之后，`governanceReport` 在任何查询前校验 `isAdmin`，只使用会话所属企业。7 类配置按企业和字段投影读取，物理 Schema 仅与本企业已配置的业务表在进程内比对，不返回其他表定义、账号身份、行数据或凭据。响应 `no-store`。`buildReport` 在内存中关联，限制源记录、关联数、问题与结果数量。此配置报告不参与授权，也不修复配置。桌面及窄屏跨仓检查使用 `ADMIN_TEST_GOVERNANCE=1 npm run test:integration`，含视图回归。
+
+### 授权业务核对
+
+`POST /api/data/analysis/snapshot` 在认证和 CSRF 检查后进入 `analysis.service`。通过 `businessFields` 取企业业务配置与真实 Schema 的交集，仅允许展示标量投影与配置过的标量筛选。通过 `queryRecords` 重新进行岗位操作校验，并再次合并企业及组织条件。调用方不能提交 include、原始查询、偏移或任意路径。上限 500 行、24 列、1 MiB 行值，结果仅含列标识、类型、读取时间与标量矩阵。检查 HTTP 返回禁止缓存，不写入个人工作区。
+
+`ADMIN_TEST_ANALYSIS=1 npm run test:integration` 验证接口，另配 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_ANALYSIS=1` 通过真实管理界面从零建表并完成业务核对。分别指定 `ADMIN_TEST_WIDTH=1440` 和 `390`。带分析的运行加入额外操作，不参与首次使用基线计时。

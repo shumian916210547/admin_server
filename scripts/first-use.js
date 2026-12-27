@@ -225,6 +225,42 @@ module.exports = async function firstUse(browser) {
     const table = page.locator(".common-table__data");
     await table.getByText("支架", { exact: true }).first().waitFor();
     for (const label of ["新建", "修改", "删除"]) assert.equal(await button(label).count(), 0);
+    if (process.env.ADMIN_TEST_ANALYSIS === "1") {
+      await click(button("数据核对"));
+      const panel = page.getByRole("dialog", { name: "数据核对" });
+      await panel.getByText(/本次查询共 3 条 · 4 列/).waitFor();
+      await click(button("日期趋势", panel));
+      await panel.locator("tbody").getByText("2026-12-26", { exact: true }).waitFor();
+      await panel.getByLabel("统计周期").selectOption({ label: "按月" });
+      await panel.locator("tbody").getByText("2026-12", { exact: true }).waitFor();
+      await click(button("分组汇总", panel));
+      await panel.getByLabel("分组字段").selectOption({ label: "状态" });
+      const openRows = panel.locator("tbody tr").filter({ hasText: "待复核" });
+      await openRows.getByText("3", { exact: true }).waitFor();
+      await click(button("查看 2 行", openRows));
+      const details = page.getByRole("dialog", { name: "来源明细" });
+      await details.getByText("垫片", { exact: true }).waitFor();
+      assert.equal(await details.getByText("支架", { exact: true }).count(), 0);
+      await press("Escape");
+      await details.waitFor({ state: "hidden" });
+      await click(button("交叉表", panel));
+      await panel.getByLabel("分组字段").selectOption({ label: "名称" });
+      await panel.getByLabel("列维度").selectOption({ label: "状态" });
+      await panel.locator("thead").getByText("已复核", { exact: true }).waitFor();
+      assert.equal(await panel.locator("tbody tr").count(), 3);
+      await click(button("记录对比", panel));
+      for (const label of ["垫片", "螺母"]) {
+        await fill(panel.getByPlaceholder("搜索行号或内容"), label);
+        await click(panel.locator(".check__pick .el-checkbox").filter({ hasText: label }));
+      }
+      await panel.locator("tbody").getByText("库存", { exact: true }).waitFor();
+      assert.equal(await panel.locator("tbody").getByText("状态", { exact: true }).count(), 0);
+      await click(panel.getByText("仅看差异", { exact: true }));
+      await panel.locator("tbody").getByText("状态", { exact: true }).waitFor();
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      measure("全表核对与比较");
+    }
     const form = page.locator(".common-table__filters");
     await fill(form.locator(".el-form-item").filter({ hasText: "状态" }).locator("input.el-input__inner"), "待复核");
     await click(form.locator(".el-form-item").filter({ hasText: "状态" }).getByText("精确匹配", { exact: true }));
@@ -273,6 +309,58 @@ module.exports = async function firstUse(browser) {
     assert.equal(denied.status(), 403);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
     if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `ledger-${width}.png`) });
+    if (process.env.ADMIN_TEST_ANALYSIS === "1") {
+      const response = page.waitForResponse((res) => res.url().endsWith("/api/data/analysis/snapshot"));
+      await click(button("数据核对"));
+      const panel = page.getByRole("dialog", { name: "数据核对" });
+      const fetched = await response;
+      assert.equal(fetched.status(), 200);
+      assert.deepEqual((await fetched.json()).data.columns.map((column) => column.key).sort(), ["name", "status", "stock"]);
+      await panel.getByText(/本次查询共 2 条 · 3 列/).waitFor();
+      await panel.locator("tbody").getByText("库存", { exact: true }).waitFor();
+      assert.deepEqual(await panel.locator("tbody td").allTextContents(), ["库存", "2", "3", "1.5", "1.5", "0", "3", "查看 2 行"]);
+      await click(button("缺失检查", panel));
+      assert.equal(await panel.locator("tbody").getByText("0.0%", { exact: true }).count(), 3);
+      await click(button("组合判重", panel));
+      await click(panel.getByText("状态", { exact: true }));
+      await panel.locator("tbody").getByText("待复核", { exact: true }).waitFor();
+      await click(panel.locator(".el-checkbox").filter({ hasText: "名称" }));
+      await panel.getByText(/没有符合本项/).waitFor();
+      await click(button("阈值检查", panel));
+      await fill(panel.getByPlaceholder("下限"), "1");
+      await panel.getByText("低于下限", { exact: true }).waitFor();
+      assert.equal(await panel.locator("tbody tr").count(), 1);
+      assert(await panel.locator(".check").evaluate((node) => node.scrollWidth <= node.clientWidth + 2));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `analysis-${width}.png`) });
+      const download = page.waitForEvent("download");
+      await click(button("导出核对结果", panel));
+      const csv = await fs.readFile(await (await download).path(), "utf8");
+      assert(csv.includes("库存") && csv.includes("低于下限") && !csv.includes("更新日期") && !csv.includes("支架"));
+      let transmitted = false;
+      /** @param {object} request 浏览器请求。 @returns {void} 只检查合成标记是否外发，绝不输出请求数据。 */
+      const observe = (request) => { if (request.postData()?.includes("外部件") || decodeURI(request.url()).includes("外部件")) transmitted = true; };
+      page.on("request", observe);
+      await click(button("清单对账", panel));
+      await panel.getByLabel("标识字段").selectOption({ label: "名称" });
+      await fill(panel.getByLabel("实测清单"), "垫片\t1\n螺母\t3\n外部件\t12");
+      await panel.getByText("仅实测表", { exact: true }).waitFor();
+      await panel.getByText("超出容差", { exact: true }).waitFor();
+      assert.equal(await panel.locator("tbody tr").count(), 2);
+      await fill(panel.getByLabel("允许差额"), "1");
+      await panel.getByText("超出容差", { exact: true }).waitFor({ state: "hidden" });
+      await fill(panel.getByLabel("实测清单"), "垫片\t1\n垫片\t2");
+      await panel.getByText(/重复标识/).waitFor();
+      await panel.getByText("仅台账", { exact: true }).waitFor();
+      await click(button("清空实测清单", panel));
+      assert.equal(await panel.getByLabel("实测清单").inputValue(), "");
+      page.off("request", observe);
+      assert.equal(transmitted, false);
+      await click(button("重新读取", panel));
+      await panel.locator("tbody").getByText("库存", { exact: true }).waitFor();
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      measure("私有视图范围内的核对与导出");
+    }
     await click(button("导出"));
     await dialog().getByText(/已加载 2 条/).waitFor();
     await click(dialog().locator(".el-table__header-wrapper .el-checkbox").first());
@@ -299,6 +387,13 @@ module.exports = async function firstUse(browser) {
       data: { className: "MaterialLedger" },
     });
     assert.equal(rejected.status(), 403);
+    if (process.env.ADMIN_TEST_ANALYSIS === "1") {
+      const forbidden = await page.request.post(origin + "/api/data/analysis/snapshot", {
+        headers: { Origin: origin, "X-CSRF-Token": await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf")) },
+        data: { className: "MaterialLedger", columns: ["stock"] },
+      });
+      assert.equal(forbidden.status(), 403);
+    }
     measure("未分配台账的账号");
 
     console.log("PASS", width, Math.round(performance.now() - total));
