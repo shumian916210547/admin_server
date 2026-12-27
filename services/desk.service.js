@@ -1,6 +1,7 @@
 "use strict";
 const { empty, preview, changeLoad } = require("./desk-load");
 
+const { applyTaskBatch } = require("./task-batch");
 const Parse = require("parse/node");
 const { available, changeChecklist } = require("./desk-checklists");
 const { randomUUID } = require("node:crypto");
@@ -133,7 +134,9 @@ async function desk(auth, command) {
     if (command.revision !== revision) throw conflict();
     if (["pin", "unpin", "promote", "visit"].includes(action) && !ids.has(page)) throw forbidden("目标页面不可用");
     const pins = content.pins.filter((item) => ids.has(item));
-    if (["calendar","effort","scheduleLoad"].includes(action)) {
+    if (action === "taskBatch") {
+      applyTaskBatch(content, visible(content, ids).tasks, ids, command);
+    } else if (["calendar","effort","scheduleLoad"].includes(action)) {
       changeLoad(content, visible(content, ids).tasks, command, calendarDay);
     } else if (catalog) {
       changeChecklist(content, ids, command, taskFields, calendarDay);
@@ -170,7 +173,7 @@ async function desk(auth, command) {
     } else throw badRequest("不支持的工作台操作");
     revision = (await preferences(auth, "desk", { revision, content })).revision;
   }
-  return { revision, planning: true, checklistSupport: true, capacity: content.calendar || empty, ...visible(content, ids),
+  return { revision, taskBatch: true, planning: true, checklistSupport: true, capacity: content.calendar || empty, ...visible(content, ids),
     ...(catalog ? { checklists: available(content, ids) } : {}) };
 }
 
