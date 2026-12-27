@@ -1478,6 +1478,9 @@ async function verifyViews(admin, other, page, company, route) {
   assert.deepEqual(results.map((item) => item.status).sort(), [200, 409]);
   assert.equal((await api(reader, endpoint)).data.items.length, 1);
   assert.equal((await api(admin, endpoint)).data.items.length, 0);
+  if (process.env.ADMIN_TEST_ORGANIZER === "1") {
+    await require("./view-organizer-check").apiCheck({ reader, admin, other, api, endpoint });
+  }
   let taskId, listId;
   if (process.env.ADMIN_TEST_DESK === "1") {
     const task = { title: "权限测试", priority: "normal", due: "", page: route.id };
@@ -1614,6 +1617,15 @@ async function verifyViews(admin, other, page, company, route) {
   await record.save({ fields: { ...fields, amount: { ...fields.amount, isFilter: false } } }, master);
   const stale = (await api(admin, endpoint)).data.items[0];
   assert(stale.stale && !stale.view);
+  if (process.env.ADMIN_TEST_ORGANIZER === "1") {
+    await record.save({ fields: { ...fields, amount: { ...fields.amount, editComponent: "ElInputPassword" } } }, master);
+    const hidden = (await api(admin,endpoint)).data.items[0];
+    assert(hidden.stale && !hidden.view);
+    const command = { revision: saved.revision, id: stale.id, action: "copy", name: "禁止复制" };
+    assert.equal((await api(admin,endpoint,{ method: "POST",body: command })).status,400);
+    await record.save({ fields: { ...fields, amount: { ...fields.amount, isFilter: false } } }, master);
+    console.log("PASS 已保存的列变为密码控件后旧视图失效、不回显、不允许复制");
+  }
   const deleted = await api(admin, endpoint, { method: "POST", body: { revision: saved.revision, action: "delete", id: stale.id } });
   assert.deepEqual(deleted.data.items, []);
   assert.equal(deleted.data.defaultId, null);
