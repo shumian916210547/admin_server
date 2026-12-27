@@ -15,6 +15,18 @@ function scalar(type, value) {
   return type === "Date" && typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 /**
+ * @param {object} rule 已按当前权限复验的规则。 @param {object} values 仅含规则涉及列的表单投影。
+ * @returns {string|null} 不适用或缺值时说明未执行的原因，其他情况交给原检查逻辑。无读取或写入。
+ */
+function skipped({ key, kind, value }, values) {
+  if (["required", "either", "exclusive"].includes(kind)) return null;
+  if (kind === "whenTrue") return values[value] === true ? null : "inactive";
+  if (kind === "requiredWith") return blank(values[value]) ? "inactive" : null;
+  if (blank(values[key])) return "empty";
+  if (["same","different","ceiling","pairUnique"].includes(kind) && blank(values[value])) return "empty";
+  return null;
+}
+/**
  * @param {object} ctx 已验证查询权限的用户、表、可用列及当前企业规则。
  * @param {object} body formPlan 仅读取规则及所需列。formCheck 需匹配规则版本和精确列集合，编辑须提供可见原行标识和版本。
  * @returns {Promise<object>} 不创建导入票据、不改业务行。仅返回规则或异常原因，不回传同值行身份。越权 403，行或规则变化 409。
@@ -45,16 +57,23 @@ async function formQuality({ auth, name, columns, current }, body) {
     const [row] = await matches([["objectId", objectId]]);
     if (!row || row.updatedAt !== updatedAt) throw new HttpError(409, "FORM_VERSION", "原记录已变化或已不可见，请先核对最新版");
   }
-  const issues = inspect([values], rules).map(({ key, reason }) => ({ key, reason }));
-  for (const { key, kind, value } of rules) {
-    if (!["unique","pairUnique"].includes(kind)) continue;
-    const fields = kind === "unique" ? [key] : [key, value];
-    if (fields.some(field => blank(values[field]))) continue;
-    const found = await matches(fields.map(field => [field, columns.find(col => col.key === field).type === "Date" ?
-      { __type: "Date", iso: values[field] } : values[field]]));
-    if (found.some(row => row.objectId !== objectId)) issues.push({ key, reason: kind === "unique" ?
-      "当前可见范围内有其他记录使用同值" : "当前可见范围内有其他记录使用同一组合" });
+  // checks 与当前规则顺序一一对应，禁止回传来源行、标识或候选值。旧客户端只读取 issues。
+  const issues = [], checks = [];
+  for (const rule of rules) {
+    const { key, kind, value } = rule;
+    const skip = skipped(rule, values);
+    if (skip) { checks.push(skip); continue; }
+    let reason = inspect([values],[rule])[0]?.reason;
+    if (["unique","pairUnique"].includes(kind)) {
+      const fields = kind === "unique" ? [key] : [key, value];
+      const found = await matches(fields.map(field => [field, columns.find(col => col.key === field).type === "Date" ?
+        { __type: "Date", iso: values[field] } : values[field]]));
+      if (found.some(row => row.objectId !== objectId)) reason = kind === "unique" ?
+        "当前可见范围内有其他记录使用同值" : "当前可见范围内有其他记录使用同一组合";
+    }
+    if (reason) issues.push({ key, reason });
+    checks.push(reason ? "issue" : "pass");
   }
-  return { revision, issues };
+  return { revision, issues, checks };
 }
 module.exports = { formQuality };
