@@ -321,3 +321,7 @@ businessRules 由 options 返回。复用已授权列、类型、工作区版本
 仅企业管理员可调用 account/setup 的 cohort。限定单表、同租户、一至八名不同成员。名单先按企业和标识集合读取停用与冻结状态，缺一则整批拒绝。仍逐人重载身份。同一请求内可复用同岗且菜单状态一致的按钮集合、同一企业目录索引。只在本次只读诊断生效，不持久化真实授权。业务请求仍逐次检查角色标识、已加载岗位与企业，不使用诊断缓存。目录或按钮变动可能发生在同一批读数之间，不能视为事务快照。
 
 可选 areaIds 为一至三十个启用组织的精确集合。成员的有效组织使用与数据访问相同的下级展开。返回未覆盖标识、额外数量与前 30 个额外标识，交接文件不含这些标识。缺少配套版本时不应执行具体范围交接。隔离回归在 API 侧使用 ADMIN_TEST_AREAS=1 ADMIN_TEST_SETUP=1 ADMIN_TEST_VIEWS=1 npm run test:integration，另配 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_TICKET=library 及 ADMIN_TEST_WIDTH=390 或 1440 运行完整工单。
+
+### 单条核查状态
+
+formCheck 沿用精确列投影和版本要求。在原有 issues 之外返回与已验证规则同序的 checks，状态只有 pass、issue、empty 和 inactive，不含匹配人或行标识。空值和条件检查不扩大查重查询，发生读取错误不返回部分成功。隔离环境使用 ADMIN_TEST_FORM_RULES=1 ADMIN_TEST_VIEWS=1 npm run test:integration，另在 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 配 390 和 1440 像素验证实际页面。
