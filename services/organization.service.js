@@ -226,14 +226,19 @@ async function ensureOrganizationInfrastructure() {
  * @param {string | typeof Parse.User} className 查询的 Parse 类名或 Parse.User 构造器。
  * @param {string} companyId 当前会话所属 Company 的 objectId。
  * @param {string[]} [include=[]] 需要 include 的 Pointer/数组 Pointer 字段。
+ * @param {boolean} [directory=false] 仅目录读取时固定投影与排序，范围条件保持不变。
  * @returns {Promise<Parse.Object[]>} 最多 MAX_CONFIGURATION_RECORDS 条同租户记录，按创建顺序拼接。
  * @throws {import("../lib/http-error").HttpError} 配置记录数量超过安全上限时抛出 400。
  */
-async function listTenantRecords(className, companyId, include = []) {
+async function listTenantRecords(className, companyId, include = [], directory = false) {
   const records = [];
   for (let skip = 0; skip < MAX_CONFIGURATION_RECORDS; skip += QUERY_BATCH_SIZE) {
     const query = new Parse.Query(className);
     query.equalTo("company", pointer("Company", companyId));
+    if (directory) {
+      query.select(["name", "parent", "code", "type", "rank", "isActive", "remark"]);
+      query.ascending("objectId");
+    }
     if (include.length) query.include(include);
     query.limit(QUERY_BATCH_SIZE);
     query.skip(skip);
@@ -468,12 +473,18 @@ async function assertNoBusinessOrganizationReferences(organizationId) {
 /**
  * 获取系统管理员所需的组织树、角色和成员配置，用于一屏完成组织与账号范围维护。
  * @param {{companyId: string, isAdmin?: boolean}} auth 可信认证上下文。
- * @returns {Promise<{tree: Array<Record<string, unknown>>, organizations: Array<Record<string, unknown>>, roles: Array<Record<string, unknown>>}>} 组织管理页面初始数据；成员由分页接口单独返回。
+ * @param {string} [layout="full"] directory 只读取平铺组织，跳过岗位、父节点展开与重复组织树。
+ * @returns {Promise<{tree?: Array<Record<string, unknown>>, organizations: Array<Record<string, unknown>>, roles?: Array<Record<string, unknown>>}>} 组织管理页面初始数据；成员由分页接口单独返回。
  * @throws {import("../lib/http-error").HttpError} 非系统管理员访问时抛出 403。
  */
-async function getOrganizationOverview(auth) {
+async function getOrganizationOverview(auth, layout = "full") {
   assertSystemAdministrator(auth);
   await ensureOrganizationInfrastructure();
+  if (layout === "directory") {
+    const records = await listTenantRecords(ORGANIZATION_CLASS, auth.companyId, [], true);
+    return { organizations: records.map(organizationDto) };
+  }
+  if (layout !== "full") throw badRequest("组织目录格式无效");
   const [organizations, roles] = await Promise.all([
     listTenantRecords(ORGANIZATION_CLASS, auth.companyId, ["parent"]),
     listTenantRecords("Role", auth.companyId),

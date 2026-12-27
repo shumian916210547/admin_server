@@ -885,13 +885,13 @@ router.post(
 router.get(
   "/organization/overview",
   /**
-   * 获取组织树、角色和成员范围配置；仅系统管理员可以读取完整的企业账号配置。
+   * 获取企业组织配置。仅系统管理员可用，query.layout 为 directory 时仅返回平铺组织。
    * @param {import("express").Request} req 已认证请求，req.auth 由服务端会话生成。
    * @param {import("express").Response} res 返回当前 Company 的组织与成员 DTO。
    * @returns {Promise<void>} 查询成功时返回 200；非系统管理员返回 403。
    */
   asyncHandler(async (req, res) => {
-    const overview = await getOrganizationOverview(req.auth);
+    const overview = await getOrganizationOverview(req.auth, req.query.layout);
     res.json({ data: overview, requestId: req.requestId });
   })
 );
