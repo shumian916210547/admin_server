@@ -115,3 +115,26 @@ assert.equal(monitor("overdue", [null]).value, null);
 assert.throws(() => condition({ key: "field", kind: "distinct", low: null, high: null },
   { field: { type: "String", editComponent: "ElInputPassword" } }, { columns: ["field"], where: {} }), { status: 400 });
 console.log("PASS 运营指标对空白、零值、否、极大数、UTC 跨年、无未来日期与密码组件的边界");
+
+// 到期边界、跨闰日、日期缺失和基数不可用都不能静默抹零。
+const asAt = { ...pair, mode: "aging", day: "2024-03-01" };
+assert.deepEqual(projection(asAt), ["x", "y"]);
+for (const patch of [{ day: "2025-02-29" }, { day: ["2024-03-01"] }, { span: 1 },
+  { mode: "change", span: 0 }, { mode: "change", span: 1.5 }, { mode: "cycle" }]) {
+  assert.throws(() => projection({ ...asAt, ...patch }), { status: 400 });
+}
+/** @param {number} days 相对 3 月 1 日的 UTC 日差。 @returns {string} 供离线核对的标准日期。 */
+const offsetDay = (days) => new Date(Date.parse(asAt.day) + days * 86400000).toISOString();
+const amounts = [[0, 0], [-1, 0.1], [-30, 0.2], [-31, 1], [-60, 2], [-61, 4], [-62, -1], [0, null]];
+assert.deepEqual(calculate(asAt, { rows: amounts.map(([i, n]) => [offsetDay(i), n]) }).total,
+  { count: 8, samples: 6, missing: 1, invalid: 1, outputs: [0, 0.3, 3, 4] });
+assert.deepEqual(calculate({ ...asAt, mode: "forecast" },
+  { rows: [-1, 0, 6, 7, 29, 30].map((i) => [offsetDay(i), 9]) }).total.outputs, [9, 18, 18, 9]);
+const interval = { ...asAt, mode: "change", span: 1 };
+assert.deepEqual(calculate(interval, { rows: [[offsetDay(-1), 2], [offsetDay(0), -1]] }).total.outputs, [-1, 2, -3, -150]);
+assert.deepEqual(calculate(interval, { rows: [[offsetDay(-1), 0], [offsetDay(0), 2]] }).total.outputs, [2, 0, 2, null]);
+assert.deepEqual(calculate({ ...pair, mode: "cycle" }, { rows: [[offsetDay(-1), offsetDay(-2)], [offsetDay(0), null]] }).total.outputs, null);
+const timeline = { rows: [[-1, 0], [0, 1], [1, 1], [2, 3]].map(([x, y]) => [offsetDay(x), offsetDay(y)]) };
+assert.deepEqual(calculate({ ...interval, mode: "load" }, timeline).total.outputs, [1, 2, 2, 1]);
+assert.deepEqual(calculate({ ...pair, mode: "cycle" }, timeline).total.outputs, [0.75, 1, 1, 1]);
+console.log("PASS UTC 闰日账龄与到期计划、等长窗口和无基数、逆序周期与同日排程，拒绝多余参数");

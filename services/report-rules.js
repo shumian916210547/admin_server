@@ -1,18 +1,20 @@
 "use strict";
 
 const { badRequest, HttpError } = require("../lib/http-error");
+const { parameters, calendar } = require("./calendar-report");
 const { units } = require("./board-rules");
 
 /**
- * @param {object} input 业务汇总输入，key 为数值列，second 可选第二数值列，group 可选分组列。
+ * @param {object} input 业务汇总输入，key 为数值或日期列，second 可选配对列，group 可选分组列。
  * @returns {string[]} 只返回本次必要的列名，真实类型和授权由 analyze 验证。多余参数或阈值错误返回 400。
  */
 function projection(input) {
   const { mode, key, group, second, floor, target, pack } = input || {};
   const single = mode === "supply";
-  const shape = ["mode", "className", "key", "group", "filters", ...(single ? ["floor", "target", "pack"] : ["second"])];
+  const dates = parameters(input || {});
+  const shape = ["mode", "className", "key", "group", "filters", ...(single ? ["floor", "target", "pack"] : ["second", ...(dates || [])])];
   const columns = [key, ...(single ? [] : [second]), ...(group === null ? [] : [group])];
-  if (!["supply", "gap", "value", "weighted", "ratio"].includes(mode) ||
+  if ((!dates && !["supply", "gap", "value", "weighted", "ratio"].includes(mode)) ||
       Object.keys(input).some((name) => !shape.includes(name)) ||
       columns.some((name) => typeof name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(name)) ||
       new Set(columns).size !== columns.length) throw badRequest("请选择有效且不同的业务列");
@@ -42,6 +44,7 @@ function result(n, scale, den = 1n) {
  */
 function summarize(rule, rows) {
   const { mode } = rule;
+  if (parameters(rule)) return calendar(rule, rows, result);
   const single = mode === "supply";
   const pack = single ? units(rule.pack) : 0n;
   const target = single ? units(rule.target) : 0n;

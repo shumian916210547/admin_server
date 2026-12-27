@@ -508,6 +508,9 @@ async function verifyDynamicQuery(admin, other, page) {
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
   if ((process.env.ADMIN_TEST_SETUP === "1" || process.env.ADMIN_TEST_FLOW === "1" || process.env.ADMIN_TEST_BOARDS === "1" || process.env.ADMIN_TEST_ACCESS === "1" || process.env.ADMIN_TEST_RECORDS === "1" || process.env.ADMIN_TEST_VIEWS === "1" || process.env.ADMIN_TEST_INTAKE === "1" || process.env.ADMIN_TEST_GOVERNANCE === "1")) await verifyViews(admin, other, page, company, route);
+  if (process.env.ADMIN_TEST_CALENDAR_REPORT === "1") {
+    await require("./calendar-browser").dates({ className, company, admin, other, api, page });
+  }
   if (process.env.ADMIN_TEST_ANALYSIS === "1") {
     // 仅在隔离集群填充，先核对恰好 500 条，再验证 501 条不会返回截断结果。
     const data = { className, columns: ["amount"], filters: [{ field: "name", operator: "equalTo", value: "核对容量" }] };
@@ -1895,6 +1898,7 @@ async function main() {
     const className = "PublishRegression";
     assert.equal((await api(admin, "/api/schema", { method: "POST", body: { className, fields: [
       { name: "name", type: "String" }, { name: "at", type: "Date" }, { name: "active", type: "Boolean" }, { name: "amount", type: "Number" },
+      ...(process.env.ADMIN_TEST_CALENDAR_REPORT === "1" ? [{ name: "finish", type: "Date" }] : []),
       ...(process.env.ADMIN_TEST_REPORTS === "1" ? [{ name: "basis", type: "Number" }] : []),
     ] } })).status, 201);
     const row = await api(admin, `/api/data/${className}`, { method: "POST", body: { attributes: {
