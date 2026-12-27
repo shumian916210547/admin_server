@@ -36,7 +36,7 @@ async function installFixtures(page, appearance = "light") {
   const session = { ...auth, user: { ...auth.user, systemOptions: { theme: appearance, layout: appearance === "dark" ? "LeftLayout" : "TopLayout" } } };
   const state = { queries: [], writes: [], failSave: false, failQuery: false, rows: Array.from({ length: 23 }, (_, index) => ({
     objectId: `row-${index + 1}`, name: `记录 ${String(index + 1).padStart(2, "0")}`, note: null, active: false,
-    at: "2026-11-01T12:00:00.000Z", body: "测试说明", createdAt: "2026-11-01T12:00:00.000Z",
+    at: "2026-11-01T12:00:00.000Z", body: "测试说明", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
   })) };
   // 不让 PWA 缓存绕过模拟 API；外部资源不属于本次回归。
   await page.route("**/api/**", async (route) => {
@@ -72,7 +72,7 @@ async function installFixtures(page, appearance = "light") {
       state.writes.push(body);
       await delay(250);
       if (state.failSave) return respond(null, 500);
-      const row = { ...body.attributes, objectId: "new-record" };
+      const row = { ...body.attributes, objectId: "new-record", updatedAt: "2026-11-02T12:00:00.000Z" };
       state.rows.unshift(row);
       return respond(row);
     }
