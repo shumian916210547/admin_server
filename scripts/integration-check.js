@@ -759,6 +759,50 @@ async function verifyViews(admin, other, page, company, route) {
     const second = await send(admin, "publish", publish);
     await require("../services/workspace-db.service").pool.query("UPDATE admin_workspace.role_view SET valid_until=now()-interval '1 second' WHERE id=$1", [second.data.id]);
     assert.equal((await send(reader, "shared")).data.items.length, 0);
+    const store = require("../services/workspace-db.service").pool;
+    const oldest = (await send(admin, "publish", { ...publish, label: "早期%_" })).data.id;
+    const many = await store.query(`INSERT INTO admin_workspace.role_view(id,company_id,class_name,role_id,author,label,content,valid_until)
+      SELECT gen_random_uuid(),company_id,class_name,role_id,author,'同名视图',content,valid_until
+      FROM admin_workspace.role_view CROSS JOIN generate_series(1,100) WHERE id=$1 RETURNING id`, [oldest]);
+    const legacy = (await send(admin, "shared")).data;
+    assert(!legacy.items.some((item) => item.id === oldest));
+    const single = (await send(admin, "resolve", { id: legacy.items[0].id })).data;
+    assert.deepEqual(single.view, legacy.items[0].view);
+    const bytes = [legacy, single].map((payload) => Buffer.byteLength(JSON.stringify(payload)));
+    assert(bytes[1] * 20 < bytes[0]);
+    console.log("PASS 同一管理员应用时复核配置，旧清单和单项响应 data 的 UTF-8 字节数", ...bytes);
+    const last = (await send(reader, "catalog", { pageNumber: 6 })).data;
+    assert.deepEqual(last.items.map((item) => item.id), [oldest]);
+    assert.equal(last.more, false);
+    assert.equal(last.items[0].author, undefined);
+    assert.equal((await send(reader, "catalog", { mode: "soon", term: "%_" })).data.items[0].id, oldest);
+    assert.deepEqual((await send(reader, "resolve", { id: oldest })).data.view, view);
+    for (const action of ["replace", "retire"]) {
+      assert.equal((await send(reader, action, { ...publish, id: oldest, ids: [oldest] })).status, 403);
+      assert.equal((await send(admin, action, {}, false)).status, 403);
+    }
+    assert.equal((await send(other, "resolve", { id: oldest })).status, 404);
+    assert.equal((await send(reader, "catalog", { roleId: publish.role })).status, 403);
+    assert.equal((await send(reader, "catalog", { mode: "withdrawn" })).status, 403);
+    assert.equal((await send(reader, "catalog", { mode: "expired" })).status, 403);
+    assert.equal((await send(reader, "resolve", { id: second.data.id })).status, 404);
+    assert.equal((await send(admin, "catalog", { mode: "expired" })).data.items[0].view, undefined);
+    assert.equal((await send(admin, "catalog", { pageNumber: 0 })).status, 400);
+    const revised = await Promise.all([1, 2].map(() => send(admin, "replace", { ...publish, id: oldest, label: "修订" })));
+    assert.deepEqual(revised.map((item) => item.status).sort(), [200, 409]);
+    const next = revised.find((item) => item.status === 200).data.id;
+    assert.equal((await send(reader, "resolve", { id: oldest })).status, 404);
+    assert.equal((await send(admin, "retire", { ids: [next, next] })).status, 400);
+    assert.equal((await send(admin, "retire", { ids: [next, oldest] })).status, 409);
+    assert.equal((await send(admin, "retire", { ids: [next, second.data.id] })).status, 409);
+    assert.equal((await send(reader, "resolve", { id: next })).data.label, "修订");
+    assert.equal((await send(admin, "retire", { ids: [next, many.rows[0].id] })).data.quantity, 2);
+    assert.equal((await send(reader, "resolve", { id: next })).status, 404);
+    const past = (await send(admin, "catalog", { mode: "withdrawn", term: "修订", roleId: publish.role })).data.items;
+    assert.equal(past.length, 1);
+    assert.equal(past[0].view, undefined);
+    await store.query("DELETE FROM admin_workspace.role_view WHERE company_id=$1 AND id=ANY($2::uuid[])", [company.id, many.rows.map(({ id }) => id)]);
+    console.log("PASS 第 101 个发布可检索与应用、字面条件、角色和历史最小披露、并发换版及过期混入拒绝整批撤回");
     const card = { kind: "sum", label: "正向合计", view, key: "amount", low: null, high: 54, revision: 0 };
     assert.equal((await send(reader, "add", { ...card, key: "name" })).status, 400);
     assert.equal((await send(reader, "add", { ...card, low: 56 })).status, 400);
