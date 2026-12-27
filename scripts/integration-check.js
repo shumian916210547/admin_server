@@ -1447,13 +1447,22 @@ async function verifyViews(admin, other, page, company, route) {
   assert.deepEqual(results.map((item) => item.status).sort(), [200, 409]);
   assert.equal((await api(reader, endpoint)).data.items.length, 1);
   assert.equal((await api(admin, endpoint)).data.items.length, 0);
-  let taskId;
+  let taskId, listId;
   if (process.env.ADMIN_TEST_DESK === "1") {
     const task = { title: "权限测试", priority: "normal", due: "", page: route.id };
     const added = await api(reader, "/api/account/desk", { method: "POST", body: { action: "add", revision: 0, task } });
     assert.equal(added.status, 200);
     assert.equal(added.data.tasks.length, 1);
     taskId = added.data.tasks[0].id;
+    if (process.env.ADMIN_TEST_CHECKLISTS === "1") {
+      const step = { page: route.id, offset: 0, priority: "normal", title: "岗位检查" };
+      const saved = await api(reader, "/api/account/desk", { method: "POST", body: { action: "saveChecklist",
+        revision: added.data.revision, id: null, template: { name: "权限专用", steps: [step, { ...step, page: null }] } } });
+      assert.equal(saved.status, 200);
+      listId = saved.data.checklists[0].id;
+      const own = await api(admin, "/api/account/desk", { method: "POST", body: { action: "checklists" } });
+      assert.deepEqual(own.data.checklists, []);
+    }
     assert.equal((await api(admin, "/api/account/desk")).data.tasks.length, 0);
   }
   account.unset("role");
@@ -1488,6 +1497,17 @@ async function verifyViews(admin, other, page, company, route) {
     const restricted = await api(reader, "/api/account/desk");
     assert.deepEqual(restricted.data.tasks, []);
     assert.deepEqual(restricted.data.pages, []);
+    if (process.env.ADMIN_TEST_CHECKLISTS === "1") {
+      const list = await api(reader, "/api/account/desk", { method: "POST", body: { action: "checklists" } });
+      assert(listId);
+      assert.deepEqual(list.data.checklists, []);
+      for (const action of ["dropChecklist", "runChecklist", "saveChecklist"]) {
+        assert.equal((await api(reader, "/api/account/desk", { method: "POST", body: {
+          action, id: listId, revision: list.data.revision,
+        } })).status, 404);
+      }
+      console.log("PASS 同企业人员清单隔离，撤岗后整套隐藏，已知模板标识也不能启动、覆盖或删除");
+    }
     if (process.env.ADMIN_TEST_PLANNING === "1") {
       assert(taskId);
       for (const action of ["settle","reschedule"]) {
@@ -1755,6 +1775,9 @@ async function verifyDesk(admin, other, page) {
   assert.deepEqual(end.tasks, []);
   if (process.env.ADMIN_TEST_PLANNING === "1") {
     await require("./planning-check")({ admin, other, api, page, desk, url, end, pageId });
+  }
+  if (process.env.ADMIN_TEST_CHECKLISTS === "1") {
+    await require("./checklists-browser")({ admin, other, api, page, desk, url, pageId });
   }
   console.log("PASS 工作台键盘与窄屏检索、固定置顶、跨租户、版本冲突、关联待办、逾期、同步与清空");
 }

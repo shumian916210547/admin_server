@@ -1,6 +1,7 @@
 "use strict";
 
 const Parse = require("parse/node");
+const { available, changeChecklist } = require("./desk-checklists");
 const { randomUUID } = require("node:crypto");
 const { master, pointer, objectId } = require("./parse-data.service");
 const { preferences, conflict } = require("./workspace-db.service");
@@ -118,12 +119,15 @@ async function desk(auth, command) {
   const [ids, state] = await Promise.all([menuIds(auth), preferences(auth, "desk")]);
   const content = { pins: [], recent: [], tracking: false, tasks: [], ...state.content };
   let revision = state.revision;
-  if (command !== undefined) {
+  const catalog = ["checklists", "saveChecklist", "dropChecklist", "runChecklist"].includes(command?.action);
+  if (command !== undefined && command?.action !== "checklists") {
     const { action, page, id, enabled, task } = command;
     if (command.revision !== revision) throw conflict();
     if (["pin", "unpin", "promote", "visit"].includes(action) && !ids.has(page)) throw forbidden("目标页面不可用");
     const pins = content.pins.filter((item) => ids.has(item));
-    if (action === "pin" || action === "unpin") {
+    if (catalog) {
+      changeChecklist(content, ids, command, taskFields, calendarDay);
+    } else if (action === "pin" || action === "unpin") {
       const next = pins.filter((item) => item !== page);
       if (action === "pin") next.push(page);
       if (next.length > 8) throw badRequest("最多固定 8 个入口");
@@ -156,7 +160,8 @@ async function desk(auth, command) {
     } else throw badRequest("不支持的工作台操作");
     revision = (await preferences(auth, "desk", { revision, content })).revision;
   }
-  return { revision, planning: true, ...visible(content, ids) };
+  return { revision, planning: true, checklistSupport: true, ...visible(content, ids),
+    ...(catalog ? { checklists: available(content, ids) } : {}) };
 }
 
 module.exports = { desk, menuIds, taskFields };
