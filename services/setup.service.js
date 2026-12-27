@@ -2,7 +2,7 @@
 const Parse = require("parse/node");
 const { badRequest, forbidden, notFound } = require("../lib/http-error");
 const { preferences } = require("./workspace-db.service");
-const { businessFields, getAuthContext, pointer, master, objectId, isOrganizationScopedClass, authorizeAction } = require("./parse-data.service");
+const { businessFields, getAuthContext, pointer, master, objectId, isOrganizationScopedClass, readRolePermissions } = require("./parse-data.service");
 const { resolveAccessibleOrganizationIds } = require("./organization.service");
 
 /** @param {object} auth 企业管理员。 @param {string} type 固定表名。 @returns {Parse.Query} 已绑定企业的元数据查询，不访问业务行。 */
@@ -53,25 +53,28 @@ async function diagnose(auth, page, id) {
   if (target.isAdmin) return { blocked: "管理员享有企业权限，请选择普通成员" };
   if (!target.role) return { blocked: "当前成员未分配有效岗位" };
   const listed = (target.role.get("module") || []).some((route) => objectId(route) === page.pageId);
-  const actions = {};
-  for (const code of ["query", "insert", "edit", "remove"]) {
-    try { await authorizeAction(target, page.name, code); actions[code] = true; }
-    catch (error) { if (error.status !== 403) throw error; actions[code] = false; }
+  let permissions;
+  try { permissions = await readRolePermissions(target, page.name); }
+  catch (error) {
+    if (error.status !== 403) throw error;
+    permissions = new Set();
   }
+  const actions = {};
+  for (const code of ["query", "insert", "edit", "remove"]) actions[code] = permissions.has("permission:" + code);
   const areas = page.scoped ? (await resolveAccessibleOrganizationIds(target)).length : null;
   return { listed, actions, areas, ready: Boolean(page.mounted && listed && actions.query && areas !== 0) };
 }
 
 /**
  * @param {object} auth 已登录用户，必须为企业管理员。
- * @param {object} body action 为 read、start、finish 或 diagnose。写入本人进度要求当前 revision。
+ * @param {object} body action 为 read、start、finish 、diagnose 或 cohort。cohort 使用 memberIds（本企业最多八个不同成员），按输入顺序只读核对。写入本人进度要求当前 revision。
  * @returns {Promise<object>} 实时状态。只存本企业业务表名，不缓存权限和成员，无新授权。陈旧版本返回 409。
  */
 async function setup(auth, body) {
   if (!auth.isAdmin) throw forbidden();
   const scope = "page-setup";
   const { action, revision, className, memberId } = body || {};
-  if (!["start", "finish", "read", "diagnose"].includes(action)) throw badRequest("未知操作");
+  if (!["start", "finish", "read", "diagnose", "cohort"].includes(action)) throw badRequest("未知操作");
   const write = ["start", "finish"].includes(action);
   if (write && (!Number.isSafeInteger(revision) || revision < 0)) throw badRequest("请刷新开通进度");
   if (action === "finish") {
@@ -92,8 +95,19 @@ async function setup(auth, body) {
     const saved = await preferences(auth, scope, { revision, content: { name } });
     return { revision: saved.revision, page };
   }
+  if (previous.revision !== revision && ["diagnose", "cohort"].includes(action)) throw badRequest("开通目标已变化，请刷新");
+  if (action === "cohort") {
+    const ids = body.memberIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 8 || new Set(ids).size !== ids.length ||
+        ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id))) {
+      throw badRequest("请选择一至八名不同成员");
+    }
+    const checks = [];
+    // 顺序执行，限制单次请求占用的数据库连接，任何跨企业成员使整批失败。
+    for (const id of ids) checks.push(await diagnose(auth, page, id));
+    return { revision, page, checks };
+  }
   if (action === "diagnose") {
-    if (previous.revision !== revision) throw badRequest("开通目标已变化，请刷新");
     return { revision, page, result: await diagnose(auth, page, memberId) };
   }
   return { revision: previous.revision, page };
