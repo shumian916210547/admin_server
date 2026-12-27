@@ -133,3 +133,7 @@ flowchart LR
 `POST /api/review` 在认证后执行 CSRF、限流、企业业务表校验。申请、消息和事件都在私有工作区 003，申请与结论通过条件更新和 PostgreSQL 事务绑定事件及收件箱。仅管理员配置、审批、查看企业队列和事件，禁止自审。普通成员只能处理本人申请和通知。请求先按企业、表、本人或管理身份限定，再按当前 queryRecords 过滤原业务记录。事件不存放完整业务行，审计说明及人员标识属于企业内部数据。业务表与复核的时间戳检查没有跨服务锁。事件无修改接口，不提供数据库管理员级防篡改保证。
 
 `ADMIN_TEST_FLOW=1 npm run test:integration` 验证状态冲突、跨企、撤权和消息。另加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 执行双账号送审、真实 CSV 与站内消息路径。宽度 390 和 1440 分开运行。
+
+### 质量规则配置历史
+
+`POST /api/intake` 的 historyList、exportPolicy、comparePolicy、applyPolicy 仅企业管理员可用，复用表权限、限流和 CSRF。004 按企业、表、版本建立私有历史。手工保存、移交和恢复通过同一 PostgreSQL 语句写当前版本与历史。移交预览摘要用于检测输入变化，不作为授权凭据，提交需重新鉴权和复算。没有连接其他环境或执行上传内容的路径。`ADMIN_TEST_INTAKE=1 ADMIN_TEST_POLICY=1` 覆盖跨租户及竞争，另加 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 复测实际文件和两种宽度。

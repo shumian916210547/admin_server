@@ -22,3 +22,18 @@ assert.equal(validateBatch({ keys: ["amount"], cells: [["0"]] }, columns, []).is
 assert.equal(inspect([{ name: "长度超标", day: "x" }, { day: "x", amount: -1 }], rules).length, 5);
 assert.throws(() => validateBatch({ keys, cells: Array(21).fill([]) }, columns, []), { status: 400 });
 console.log("PASS 业务字段白名单、必填、日期、数字、枚举、重复和行数上限");
+
+const { compare, translate, bundle } = require("../services/policy-format");
+const file = bundle(rules, columns);
+const binding = file.fields.map((field) => field.key);
+const clean = translate(file, columns, binding);
+assert.deepEqual(clean, rules);
+for (const value of [{ ...file, tenant: "x" }, { ...file, fields: [] }, { ...file, rules: [{ ...rules[0], script: "x" }] }]) {
+  assert.throws(() => translate(value, columns, binding), { status: 400 });
+}
+assert.throws(() => translate(file, columns, binding.map(() => "amount")), { status: 400 });
+assert.equal(compare(clean, clean, "replace", columns).changed, false);
+assert.equal(compare(clean, [], "overlay", columns).changed, false);
+assert.equal(compare(clean, [], "replace", columns).changes.filter((item) => item.action === "remove").length, 4);
+assert.throws(() => compare(clean, [{ key: "amount", kind: "max", value: "-1" }], "overlay", columns), { status: 400 });
+console.log("PASS 规则文件格式、目标映射、叠加与替换差异、无变化和矛盾阈值");
