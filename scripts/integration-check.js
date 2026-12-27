@@ -348,6 +348,33 @@ async function verifyDynamicQuery(admin, other, page) {
   assert.equal(found.data.count, 2);
   assert.deepEqual(found.data.data.map((item) => item.amount), [-1.25, 0]);
   assert.deepEqual(found.data.sort, query.sort);
+  if (process.env.ADMIN_TEST_OUTPUT === "1") {
+    const ids = found.data.data.map((item) => item.objectId);
+    const filter = { field: "objectId", operator: "containedIn", value: ids };
+    const body = { className, filters: [filter], select: ["updatedAt"], limit: 2, exportColumns: ["amount"] };
+    /** @param {object} client 内存会话。 @param {object} patch 请求变体。 @param {boolean} csrf 是否携带 CSRF。 @returns {Promise<object>} 实际复核结果。 */
+    const check = (client, patch = {}, csrf = true) => api(client, "/api/data/query", { method: "POST", body: { ...body, ...patch }, csrf });
+    const result = await check(admin);
+    assert.equal(result.status, 200);
+    assert(result.data.exportVerified);
+    assert.equal(result.data.count, 2);
+    assert.equal(result.response.headers.get("cache-control"), "no-store");
+    for (const item of result.data.data) {
+      assert.deepEqual(Object.keys(item).sort(), ["objectId", "updatedAt"]);
+      assert.equal(item.updatedAt, found.data.data.find((row) => row.objectId === item.objectId).updatedAt);
+    }
+    assert.equal((await check({})).status, 401);
+    assert.equal((await check(other)).status, 404);
+    assert.equal((await check(admin, {}, false)).status, 403);
+    assert.equal((await check(admin, { className: "_User" })).status, 403);
+    for (const patch of [{ includeAll: true }, { limit: 3 }, { select: ["name"] },
+      { filters: [{ ...filter, value: [ids[0], ids[0]] }] }, { filters: [{ ...filter, value: [ids[0], {}] }] },
+      { filters: [{ ...filter, value: Array.from({ length: 501 }, (_, i) => "id" + i) }], limit: 501 }]) {
+      assert.equal((await check(admin, patch)).status, 400);
+    }
+    assert.equal((await check(admin, { exportColumns: ["company"] })).status, 409);
+    console.log("PASS 导出复验仅返回标识和版本，禁止缓存、匿名、CSRF 缺失、跨企、平台表、列漂移和超量");
+  }
   if (process.env.ADMIN_TEST_SEARCH === "1") {
     const path = "/api/data/analysis/snapshot";
     const filter = { field: "name", operator: "containedIn", value: ["订单甲", "记录0元"] };
@@ -484,6 +511,9 @@ async function verifyDynamicQuery(admin, other, page) {
     assert.equal(blocked.status, 422);
     assert.equal(blocked.code, "ANALYSIS_LIMIT");
     assert.equal(blocked.data, undefined);
+    if (process.env.ADMIN_TEST_OUTPUT === "1") {
+      await require("./output-browser").scale(page, () => batch[0].save({ amount: 0 }, master));
+    }
     const bigText = "a".repeat(18000);
     const large = Array.from({ length: 60 }, () => new Parse.Object(className).set({ company, name: bigText, amount: 501 }));
     await Parse.Object.saveAll(large, { ...master, batchSize: 10 });

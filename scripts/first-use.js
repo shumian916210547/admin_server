@@ -499,6 +499,10 @@ module.exports = async function firstUse(browser) {
     const table = page.locator(".common-table__data");
     await table.getByText("支架", { exact: true }).first().waitFor();
     for (const label of ["新建", "修改", "删除"]) assert.equal(await button(label).count(), 0);
+    if (process.env.ADMIN_TEST_OUTPUT === "1") {
+      await require("./output-browser").handover({ page, width, button, dialog, click, fill });
+      measure("只读交接");
+    }
     if (records) {
       /** @param {string} name 本页物料名称。 @returns {Promise<void>} 在正式界面通过当前可见值选择。 */
       const pickRow = async (name) => {
