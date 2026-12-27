@@ -296,3 +296,5 @@ npm run test:collab-browser
 记录夹支持成组收取、跟进计划与按原版本重新核对，见[记录跟进](docs/SYSTEM_USAGE.md#记录跟进)。仍需先完成已有工作区迁移。
 
 个人指标支持草稿试算、原位修订、优先检查和授权全量计数。参见[指标检查](docs/SYSTEM_USAGE.md#指标检查)。
+
+新增[专项诊断的真实浏览器验收](docs/SYSTEM_USAGE.md#专项诊断验收)，复用当前授权快照，不增加服务端业务接口。

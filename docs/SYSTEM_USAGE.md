@@ -781,3 +781,9 @@ Web 与 API 需配套升级。管理员先在隔离环境验证备份可恢复�
 - `count` 指标只取授权范围内满足条件的总数。其他统计保留 500 条、1 MiB 上限。单项超限不影响其他独立查询。原表核对快照限制不变。
 
 先升级 API 后更新 Web，无新增迁移或依赖。回退时先退 Web，保留已有偏好表。旧 API 不支持新操作，原有指标定义仍可读，行数也重新受旧上限约束。变更前备份工作区。单独执行 `ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_METRICS=1 npm run test:integration` 验证容量边界。另用 `ADMIN_TEST_BOARDS=1` 做原目录验收，避免同一用户在同一分钟内叠加两套高频用例。
+
+### 专项诊断验收
+
+使用相邻配套 Web 的构建及隔离测试环境。`ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_DIAGNOSIS=1 npm run test:integration` 验证十个合成样本的真实查询、单元格长文末尾搜索、拼写与字符检查、缺项和离群来源。包含既有的 500 行及 1 MiB 快照上限验收。
+
+另用 `ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_WIDTH=390 npm run test:integration` 与 1440 宽度验证三条台账、贡献排序、筛选下载、只读取库存列和第二浏览器中的权限范围。不要同时开启另行插入样本的导入场景，以免改变三条台账的断言。旧版 Web 使用原有回归路径，升级时同步更新验收脚本。
