@@ -9,6 +9,7 @@ const { resolveAccessibleOrganizationIds } = require("./organization.service");
 const { businessFields, authorizeAction, applyOrganizationWriteScope, isOrganizationScopedClass,
   sanitizeAttributes, queryRecords, pointer, master, setAttributes } = require("./parse-data.service");
 const { normalize } = require("./policy-format");
+const { referenced } = require("./dependent-rules");
 const { trialIssues, columnsOf, checkRules, inspect, validateBatch } = require("./intake-rules");
 const { analyze } = require("./analysis.service");
 
@@ -65,17 +66,16 @@ async function preflight({ auth, name, columns, policy: current, scoped }, body)
     const type = columns.find((field) => field.key === key).type;
     const remaining = new Set(rows.map((row) => row[key]).filter((value) => value != null));
     const existing = new Set();
-    // 每次只查尚未命中的值。极端倾斜时至多 20 次，单次最多 32 条，无大偏移或全表下载。
+    // 每次只查尚未命中的值。极端倾斜时至多 20 次，单次最多 32 条，取满再查剩余集合，不下载全表或统计无关总量。
     while (remaining.size) {
       const value = Array.from(remaining, (item) => type === "Date" ? { __type: "Date", iso: item } : item);
-      const result = await queryRecords(auth, { className: name, filters: [{ field: key, operator: "containedIn", value }], select: [key], limit: 32 });
-      if (Math.min(result.count, 32) !== result.data.length) throw badRequest("查重期间数据变化，请重试");
+      const result = await queryRecords(auth, { className: name, filters: [{ field: key, operator: "containedIn", value }], select: [key], limit: 32 }, { count: false });
       for (const record of result.data) {
         const item = record[key]?.iso ?? record[key];
         if (!existing.has(item) && !remaining.delete(item)) throw badRequest("无法识别查重结果，请检查字段类型");
         existing.add(item);
       }
-      if (result.count <= result.data.length) break;
+      if (result.data.length < 32) break;
       if (remaining.size === value.length) throw badRequest("查重期间数据变化，请重试");
     }
     rows.forEach((row, index) => {
@@ -148,7 +148,7 @@ async function intake(auth, body) {
     catch (error) { if (error.status === 403) writable = false; else throw error; }
     const scoped = await isOrganizationScopedClass(name);
     writable = writable && !incompatible;
-    return { columns, policy: current, writable, incompatible, admin: auth.isAdmin, scoped,
+    return { extendedRules: true, columns, policy: current, writable, incompatible, admin: auth.isAdmin, scoped,
       organizations: writable && scoped ? await destinations(auth) : [],
       mapping: writable ? await mapping(auth, name, null, columns) : null };
   }
@@ -159,7 +159,8 @@ async function intake(auth, body) {
     const draft = trial ? normalize(body.rules, columns) : [];
     const rules = checkRules(current.rules, columns);
     if (!rules.length && !draft.length) throw badRequest("管理员尚未设置规则");
-    const keys = [...new Set([...rules, ...draft].map((rule) => rule.key))];
+    const keys = referenced([...rules, ...draft]);
+    if (keys.length > 24) throw badRequest("新旧规则合计引用超过 24 列，请缩小草稿范围再试算");
     const data = await analyze(auth, { className: name, columns: keys, filters: body.filters, sort: body.sort });
     const rows = data.rows.map((row) => Object.fromEntries(keys.map((key, index) => [key, row[index]])));
     if (trial) return { total: rows.length, revision: current.revision, ...trialIssues(rows, rules, draft) };

@@ -102,5 +102,30 @@ async function capacity({ className, company, admin, other, api, page }) {
   assert.equal(over.data, undefined);
   await page.keyboard.press("Escape");
   console.log("PASS 2000 行浏览器计划差额、行积金额、整体达成率与加权均值，权重变化阻断旧汇总，2001 行拒绝截断");
+  await panel.waitFor({ state: "hidden" });
+  const label = "规则配对样本";
+  await Parse.Object.saveAll([[0, 0], [3, 2], [1, 5]].map(([amount, basis]) =>
+    new Parse.Object(className).set({ company, name: label, amount, basis })), master);
+  await form.getByPlaceholder("请输入名称", { exact: true }).fill(label);
+  await form.getByRole("button", { name: "查询", exact: true }).click();
+  await page.getByText(/共\s*3\s*条/).first().waitFor();
+  await page.getByRole("button", { name: "导入与质量" }).click();
+  const quality = page.getByRole("dialog", { name: "导入与质量" });
+  await quality.getByRole("button", { name: "企业规则" }).click();
+  await quality.getByRole("button", { name: "添加规则" }).click();
+  await quality.getByLabel("规则字段").last().selectOption("amount");
+  await quality.getByLabel("检查方式").last().selectOption("ceiling");
+  await quality.getByLabel("关联字段").last().selectOption("basis");
+  await quality.getByRole("button", { name: "试算当前查询" }).click();
+  await quality.getByText(/不能大于或晚于 basis/).waitFor();
+  assert.equal(await quality.getByText(/不能大于或晚于 basis/).count(), 1);
+  await quality.getByLabel("检查方式").last().selectOption("different");
+  await quality.getByLabel("关联字段").last().selectOption("basis");
+  await quality.getByRole("button", { name: "试算当前查询" }).click();
+  await quality.getByText(/不能与 basis 相同/).waitFor();
+  assert.equal(await quality.getByText(/不能与 basis 相同/).count(), 1);
+  await page.keyboard.press("Escape");
+  await quality.waitFor({ state: "hidden" });
+  console.log("PASS 两数字列浏览器关联试算，0 对 0 确认相同，3 对 2 超计划，1 对 5 合规");
 }
 module.exports = { material, capacity };
