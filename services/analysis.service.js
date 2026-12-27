@@ -1,5 +1,6 @@
 "use strict";
 
+const { createHash } = require("node:crypto");
 const { badRequest, HttpError } = require("../lib/http-error");
 const { isTextSelection } = require("./text-selection");
 const { businessFields, queryRecords } = require("./parse-data.service");
@@ -47,18 +48,26 @@ function boundedRows(data, columns, fields) {
 
 /**
  * @param {object} auth 认证中间件上下文。 @param {object} input 业务表名、当前展示列、已提交筛选和排序。
- * @param {{countOnly?:boolean,report?:object}} [options] report 仅为服务内部汇总定义，不传给客户端。 行数卡只读授权总量，不返回原行。公开核对接口不提供此选项。
+ * @param {{publicSnapshot?:boolean,countOnly?:boolean,report?:object}} [options] report 仅为服务内部汇总定义，不传给客户端。 行数卡只读授权总量，不返回原行。公开核对接口通过 publicSnapshot 开启复验，仅返回是否一致和检查时间。
  * @returns {Promise<object>} 核对至多 500 行、24 列，内部试算最多 2000 行、3 列的可见值，无对象 ID 或指针，无持久化。
  * @throws {HttpError} 继承查询权限和租户/组织边界，非法条件 400，容量或计数变化 422。
  */
 async function analyze(auth, input, options = {}) {
   const { className, columns, filters = [], sort } = input || {};
+  const checking = Object.hasOwn(input || {}, "verifyRevision");
+  const allowedInputs = ["className", "columns", "filters", "sort"];
+  if (checking && options.publicSnapshot && typeof input.verifyRevision === "string" && /^[a-f0-9]{64}$/.test(input.verifyRevision)) {
+    allowedInputs.push("verifyRevision");
+  }
+  if (!input || typeof input !== "object" || Object.keys(input).some(key => !allowedInputs.includes(key)) ||
+      !Array.isArray(columns) || !columns.length || columns.length > 24 || new Set(columns).size !== columns.length ||
+      columns.some(key => typeof key !== "string") || !Array.isArray(filters) || filters.length > 40) {
+    throw badRequest("请选择 1 至 24 个已授权的业务展示列并使用有效筛选");
+  }
   const fields = await businessFields(auth, className);
   const allowed = new Set(Object.keys(fields).filter((key) =>
     /^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) && !reserved.has(key) && fields[key].editComponent !== "ElInputPassword" && isScalar(fields[key])));
-  if (Object.keys(input).some((key) => !["className", "columns", "filters", "sort"].includes(key)) ||
-    !Array.isArray(columns) || !columns.length || columns.length > 24 || new Set(columns).size !== columns.length ||
-    columns.some((key) => !allowed.has(key) || !fields[key].isTable) || !Array.isArray(filters) || filters.length > 40) {
+  if (columns.some((key) => !allowed.has(key) || !fields[key].isTable)) {
     throw badRequest("请选择 1 至 24 个已授权的业务展示列并使用有效筛选");
   }
   const reporting = !!options.report;
@@ -88,7 +97,19 @@ async function analyze(auth, input, options = {}) {
     throw new HttpError(422, "ANALYSIS_LIMIT", "超过 " + bound + " 条或查询期间数量变化，请收窄条件后重试");
   }
   const rows = boundedRows(result.data, columns, fields);
-  return { checkedAt: new Date().toISOString(), columns: columns.map((key) => ({ key, type: fields[key].type })), rows };
+  const snapshot = { checkedAt: new Date().toISOString(), columns: columns.map((key) => ({ key, type: fields[key].type })), rows };
+  if (!options.publicSnapshot) return snapshot;
+  // 版本只用于比较，不充当授权。每次均重新获取权限、组织范围、字段与有序行。
+  const revision = createHash("sha256");
+  revision.update(JSON.stringify([auth.companyId, auth.userId, className, snapshot.columns, columns.map(key => fields[key].chineseName)]));
+  for (let i = 0; i < rows.length; i++) {
+    const { objectId, updatedAt } = result.data[i];
+    if (!objectId || !Number.isFinite(Date.parse(updatedAt))) throw new HttpError(422, "ANALYSIS_VERSION", "无法核实记录版本");
+    revision.update(JSON.stringify([objectId, updatedAt, rows[i]]));
+  }
+  const tag = revision.digest("hex");
+  if (checking) return { current: input.verifyRevision === tag, checkedAt: snapshot.checkedAt };
+  return { ...snapshot, revision: tag };
 }
 
 /**

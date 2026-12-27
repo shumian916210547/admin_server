@@ -467,7 +467,7 @@ router.post("/intake", csrfGuard, rateLimit({
  * @param {import("express").Response} res 禁止缓存。 @returns {Promise<void>} 只读 JSON，失败交由统一错误处理。
  */
 router.post("/data/analysis/snapshot", csrfGuard, asyncHandler(async (req, res) => {
-  res.set("Cache-Control", "no-store").json({ data: await analyze(req.auth, req.body), requestId: req.requestId });
+  res.set("Cache-Control", "no-store").json({ data: await analyze(req.auth, req.body, { publicSnapshot: true }), requestId: req.requestId });
 }));
 
 /**

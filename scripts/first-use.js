@@ -1198,6 +1198,15 @@ module.exports = async function firstUse(browser) {
       await panel.getByLabel("标识字段").selectOption({ label: "名称" });
       await fill(panel.getByLabel("实测清单"), "垫片\t1\n螺母\t3\n外部件\t12");
       await panel.getByText("仅实测表", { exact: true }).waitFor();
+      if (process.env.ADMIN_TEST_REVISION === "1") {
+        await click(button("核验时效", panel));
+        await panel.getByText(/权限与来源版本已核验/).waitFor();
+        assert((await panel.getByLabel("实测清单").inputValue()).includes("外部件"));
+        assert.equal(transmitted, false);
+        assert(await panel.locator(".check").evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+        if (process.env.ADMIN_TEST_SCREENSHOTS) await panel.screenshot({ path:path.join(process.env.ADMIN_TEST_SCREENSHOTS,"checked-" + width + ".png") });
+        console.log("PASS 只读视图手动核验未上传外部对账清单且保留输入",width);
+      }
       await panel.getByText("超出容差", { exact: true }).waitFor();
       assert.equal(await panel.locator("tbody tr").count(), 2);
       await fill(panel.getByLabel("允许差额"), "1");
