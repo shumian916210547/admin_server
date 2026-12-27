@@ -995,7 +995,7 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(other, "folder")).status, 404);
     assert.equal((await send(reader, "pin", { ...pin, rowId: "missing" })).status, 404);
     assert.equal((await send(reader, "pin", { ...pin, version: "" })).status, 409);
-    for (const keys of [["company"], ["bad"], ["name", "name"]]) assert.equal((await send(reader, "folder", { keys })).status, 400);
+    for (const keys of [["company"], ["bad"], ["name", "name"]]) assert.equal((await send(admin, "folder", { keys })).status, 400);
     assert.equal((await send(reader, "pin", pin)).status, 200);
     assert.equal((await send(reader, "pin", pin)).status, 409);
     assert.equal((await send(admin, "folder")).data.entries.length, 0);
@@ -1039,6 +1039,66 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(admin, "toggle", { revision: 1, enabled: false })).status, 200);
     assert.equal((await send(reader, "discussion", post)).status, 403);
     console.log("PASS 私人分组、版本变化与重新核对、列限制、跨企、CSRF、讨论开关与并发、代撤拒绝、结清重开、撤回无原文");
+    // 临时实例中透传 Parse 的真实 count 调用。确认入口参数无法抑制正常总数，且按行回查不再额外统计。
+    const count = Parse.Query.prototype.count;
+    let calls = 0;
+    Parse.Query.prototype.count = function (...args) {
+      if (this.className === className) calls++;
+      return count.apply(this, args);
+    };
+    let rows;
+    try {
+      const found = await api(reader, "/api/data/query", { method: "POST", body: { className, limit: 2, count: false } });
+      assert(found.data.count >= 2);
+      rows = found.data.data.map((row) => ({ rowId: row.objectId, version: row.updatedAt }));
+      assert.equal(calls, 1);
+      const bulk = { rows, revision: 4, group: "候检" };
+      assert.equal((await send(reader, "capture", bulk, false)).status, 403);
+      assert.equal((await send(other, "capture", bulk)).status, 404);
+      for (const invalid of [[], [null], [rows[0], rows[0]], Array(21).fill(rows[0])]) {
+        assert.equal((await send(admin, "capture", { ...bulk, revision: 0, rows: invalid })).status, 400);
+      }
+      assert.equal((await send(admin, "capture", { ...bulk, revision: 0, rows: [rows[0], { ...rows[1], version: "" }] })).status, 409);
+      assert.equal((await send(admin, "capture", { ...bulk, revision: 0, rows: [rows[0], { rowId: "missing" }] })).status, 404);
+      const conflict = await Promise.all([send(reader, "capture", bulk), send(reader, "capture", bulk)]);
+      assert.deepEqual(conflict.map((res) => res.status).sort(), [200, 409]);
+      assert.equal((await send(reader, "capture", { ...bulk, revision: 5 })).status, 400);
+      assert.equal((await send(reader, "folder")).data.entries.length, 2);
+      assert.equal(calls, 1);
+    } finally { Parse.Query.prototype.count = count; }
+    const pair = (await send(reader, "folder")).data.entries.map(({ id, version }) => ({ id, version }));
+    const plan = { ...pair[0], note: "核实包装规格", due: "2028-02-29", revision: 5 };
+    for (const invalid of [{ due: "2026-02-29" }, { due: null }, { note: "x\n" }, { note: "长".repeat(241) }]) {
+      assert.equal((await send(reader, "plan", { ...plan, ...invalid })).status, 400);
+    }
+    assert.equal((await send(admin, "plan", { ...plan, revision: 0 })).status, 404);
+    assert.equal((await send(reader, "plan", plan)).status, 200);
+    assert.equal((await send(reader, "finish", { ...plan, revision: 6 })).status, 200);
+    assert.equal((await send(reader, "resume", { ...plan, revision: 7 })).status, 200);
+    assert.equal((await send(reader, "finish", { ...plan, revision: 8 })).status, 200);
+    assert.equal((await send(reader, "folder")).data.entries[0].finished, true);
+    assert.deepEqual((await send(admin, "folder")).data.entries, []);
+    const regroup = { revision: 9, rows: pair, group: "排班" };
+    assert.equal((await send(reader, "clean", regroup)).status, 409);
+    assert.equal((await send(reader, "regroup", { ...regroup, rows: [pair[0], pair[0]] })).status, 400);
+    assert.equal((await send(reader, "regroup", { ...regroup, rows: [pair[0], { ...pair[1], version: "" }] })).status, 409);
+    assert.equal((await send(reader, "folder")).data.entries[0].group, "候检");
+    assert.equal((await send(reader, "regroup", regroup)).status, 200);
+    for (const row of rows) {
+      const current = await new Parse.Query(className).get(row.rowId, master);
+      await current.save({ name: current.get("name") }, master);
+    }
+    const again = (await send(reader, "folder")).data.entries;
+    assert.equal(again[0].note, plan.note);
+    assert.equal(again[0].due, plan.due);
+    assert(again[0].reopened && !again[0].finished && again.every((row) => row.changed && row.group === "排班"));
+    assert.equal((await send(reader, "acknowledge", { ...regroup, revision: 10 })).status, 409);
+    const targets = again.map(({ id, version }) => ({ id, version }));
+    assert.equal((await send(reader, "acknowledge", { revision: 10, rows: targets })).status, 200);
+    assert((await send(reader, "folder")).data.entries.every((row) => !row.changed && !row.finished));
+    assert.equal((await send(reader, "plan", { ...targets[0], revision: 11, note: "", due: "" })).status, 200);
+    assert.equal((await send(reader, "folder")).data.entries[0].note, "");
+    console.log("PASS 私有跟进跨人隔离、改期与清空、完成和重开、原行变动恢复待办、批量收入竞争和整批回滚、分组及核对。普通查询 count 1，按行回查额外 count 0");
     const scoped = "FolderOrganizationTest";
     await new Parse.Schema(scoped).addString("name").addPointer("company", "Company").addPointer("organization", "Organization").save(master);
     require("../services/parse-data.service").clearSchemaCache();
@@ -1056,13 +1116,19 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal((await send(admin, "pin", item)).status, 200);
     assert.equal((await send(admin, "toggle", { ...item, enabled: true })).status, 200);
     assert.equal((await send(admin, "post", { ...item, text: "甲组内部说明" })).status, 200);
+    const ref = (await send(admin, "folder", item)).data.entries[0];
+    const privateNote = { ...item, id: ref.id, note: "甲组跟进", due: "2027-05-02", revision: 1 };
+    assert.equal((await send(admin, "plan", privateNote)).status, 200);
     await row.save({ organization: areas[1] }, master);
+    assert.equal((await send(admin, "plan", { ...privateNote, revision: 2 })).status, 404);
     assert.equal((await send(admin, "discussion", item)).data.posts.length, 0);
     const hidden = (await send(admin, "folder", item)).data.entries[0];
     assert.deepEqual(Object.keys(hidden).sort(), ["id", "unavailable"]);
     await row.destroy(master);
     assert.equal((await send(admin, "discussion", item)).status, 404);
-    assert.equal((await send(admin, "unpin", { ...item, id: hidden.id, revision: 1 })).status, 200);
+    const cleanup = { ...item, rows: [{ id: hidden.id }], revision: 2 };
+    assert.equal((await send(admin, "clean", cleanup)).status, 200);
+    assert.equal((await send(admin, "folder", item)).data.entries.length, 0);
     console.log("PASS 同企业行换组织后原分组、行号与讨论均不可见，删除后不可重开，失效引用可移除");
   }
   if (process.env.ADMIN_TEST_INTAKE === "1") await verifyIntake(admin, other, reader, company);
@@ -1089,7 +1155,7 @@ async function verifyViews(admin, other, page, company, route) {
   account.unset("role");
   await account.save(null, master);
   if (process.env.ADMIN_TEST_RECORDS === "1") {
-    for (const action of ["folder", "policy", "discussion"]) {
+    for (const action of ["folder", "policy", "discussion", "plan", "capture", "clean", "regroup"]) {
       assert.equal((await api(reader, "/api/records", { method: "POST", body: { action, className: "PublishRegression" } })).status, 403);
     }
     console.log("PASS 撤岗后原会话不能再读记录夹和讨论");

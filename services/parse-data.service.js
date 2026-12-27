@@ -617,10 +617,11 @@ async function applyOrder(query, className, input) {
  * 强制范围以 `$and` 合并，确保筛选相同字段也不会覆盖授权约束。
  * @param {{companyId: string, isAdmin?: boolean, userId?: string, roleId?: string}} auth authenticate 中间件提供的可信认证上下文。
  * @param {{className: string, filters?: Array<Record<string, unknown>>, includeAll?: boolean, include?: string[], select?: string[], descending?: string, sort?: {field:string,direction:string}, limit?: number, skip?: number}} input 查询条件；className 必填，filters 最多 50 项。
- * @returns {Promise<{data: Array<Record<string, unknown>>, count: number, sort?: object}>} 当前页、范围内总数及显式指定的排序。
+ * @param {{count?: boolean}} [options] 仅供服务内部免去按标识回查时的总数查询，不从请求中读取。
+ * @returns {Promise<{data: Array<Record<string, unknown>>, count?: number, sort?: object}>} 当前页、范围内总数及显式指定的排序。
  * @throws {import("../lib/http-error").HttpError} 类名、筛选、权限或分页参数不合法时抛出 400/403。
  */
-async function queryRecords(auth, input) {
+async function queryRecords(auth, input, options = {}) {
   const className = ensureClassName(input?.className);
   await authorizeAction(auth, className, "query");
 
@@ -648,10 +649,10 @@ async function queryRecords(auth, input) {
   query.limit(limit);
   query.skip(skip);
 
-  const [records, count] = await Promise.all([query.find(master), query.count(master)]);
+  const [records, count] = await Promise.all([query.find(master), options.count === false ? undefined : query.count(master)]);
   return {
     data: records.map((record) => serialize(record, className)),
-    count,
+    ...(count === undefined ? {} : { count }),
     ...(input.sort ? { sort: { field: input.sort.field, direction: input.sort.direction } } : {}),
   };
 }

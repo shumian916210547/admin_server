@@ -16,7 +16,7 @@ async function visible(ctx, ids) {
   const keys = ["updatedAt", ...columns.map((item) => item.key)];
   if (scoped) keys.push("organization");
   const result = await queryRecords(auth, { className: name, select: keys, limit: 60,
-    filters: [{ field: "objectId", operator: "containedIn", value: [...new Set(ids)] }] });
+    filters: [{ field: "objectId", operator: "containedIn", value: [...new Set(ids)] }] }, { count: false });
   const rows = new Map();
   for (const row of result.data) {
     if (!ids.includes(row.objectId) || !row.updatedAt) continue;
@@ -33,6 +33,90 @@ async function visible(ctx, ids) {
   return rows;
 }
 
+/** @param {unknown} group 分组名称。 @returns {string} 无空名或控制字符的短文本。 */
+function groupName(group) {
+  if (typeof group !== "string" || !group.trim() || /[\x00-\x1f\x7f]/.test(group) || group.length > 32 || !group.isWellFormed()) throw badRequest("请输入 1 至 32 字的分组名");
+  return group.trim();
+}
+
+/** @param {unknown} date 空串或业务日。 @returns {string} 存储日历日期，无时区转换。 */
+function day(date) {
+  if (date === "") return "";
+  if (typeof date !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)
+    || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw badRequest("跟进日无效");
+  return date;
+}
+
+/** @param {object} item 本人且原行可读的引用。 @param {object} body 操作内容。 @param {string} version 原行当前版本。
+ * @returns {void} 只更新个人工作区，不改动核对状态或业务字段。改期需要重新办理。
+ */
+function follow(item, body, version) {
+  if (body.action === "plan") {
+    const note = body.note;
+    if (typeof note !== "string" || note.length > 240 || !note.isWellFormed() || /[\x00-\x1f\x7f]/.test(note)) throw badRequest("个人备注限 240 字单行文本");
+    const date = day(body.due);
+    if (date !== (item.due || "")) delete item.done;
+    item.note = note.trim();
+    item.due = date;
+    return;
+  }
+  if (!item.due || (item.done === version) !== (body.action === "resume")) throw conflict();
+  if (body.action === "finish") item.done = version;
+  else delete item.done;
+}
+
+/**
+ * @param {object} ctx 当前表和真实身份。 @param {object} body 单项或批量请求。 @param {object[]} items 本人已有引用。
+ * @returns {Promise<void>} 单次按原行查询，所有输入与当前行一致才组装新增引用。上层统一按偏好版本写入。
+ */
+async function capture(ctx, body, items) {
+  const list = body.action === "pin" ? [body] : body.rows;
+  if (!Array.isArray(list) || !list.length || list.length > 20) throw badRequest("一次请选择 1 至 20 行");
+  if (items.length + list.length > 60) throw badRequest("本表最多 60 项，请先移除旧记录");
+  const group = groupName(body.group);
+  const ids = list.map((row) => identifier(row?.rowId));
+  if (new Set(ids).size !== ids.length) throw badRequest("本次有重复行");
+  const actual = await visible(ctx, ids);
+  const add = ids.map((rowId, index) => {
+    const row = actual.get(rowId);
+    if (!row) throw notFound();
+    if (list[index].version !== row.version) throw conflict();
+    if (items.some((entry) => entry.rowId === rowId && entry.org === row.org)) throw badRequest("已在记录夹，请直接调整分组");
+    return { id: randomUUID(), group, rowId, org: row.org, seen: row.version };
+  });
+  items.unshift(...add);
+}
+
+/** @param {object} ctx 已认证范围。 @param {object} body 预览过的选择。 @param {object[]} items 本人偏好。
+ * @returns {Promise<void>} 对当前可读的同组织引用逐一核验版本。清理仅允许仍失效的引用，选中项条件不符时整批不保存。
+ */
+async function organize(ctx, body, items) {
+  const list = body.rows;
+  if (!Array.isArray(list) || !list.length || list.length > 60) throw badRequest("请选择记录夹中的条目");
+  const target = list.map((input) => items.find((item) => item.id === input?.id));
+  if (target.includes(undefined)) throw notFound();
+  if (new Set(target).size !== list.length) throw badRequest("选择不能重复");
+  const actual = await visible(ctx, target.map((item) => item.rowId));
+  const remove = body.action === "clean";
+  const group = body.action === "regroup" ? groupName(body.group) : "";
+  for (const [index, item] of target.entries()) {
+    const row = actual.get(item.rowId);
+    const available = row && row.org === item.org;
+    if (remove) {
+      if (available) throw conflict();
+      items.splice(items.indexOf(item), 1);
+    } else {
+      if (!available) throw notFound();
+      if (list[index].version !== row.version) throw conflict();
+      if (group) item.group = group;
+      else {
+        if (item.seen === row.version) throw conflict();
+        item.seen = row.version;
+      }
+    }
+  }
+}
+
 /** @param {object} ctx 认证身份与表。 @param {object} body 单条新增、移动、确认、移除或读取。
  * @returns {Promise<object>} 记录夹按本人、企业和业务表隔离。不可读项只给随机的删除标识，无历史组织、行 ID 和分组。
  */
@@ -47,29 +131,26 @@ async function folder(ctx, body) {
       const row = actual.get(item.rowId);
       if (!row || row.org !== item.org) return { id: item.id, unavailable: true };
       return { id: item.id, group: item.group, rowId: item.rowId, seen: item.seen,
+        note: item.note || "", due: item.due || "", finished: Boolean(item.due && item.done === row.version),
+        reopened: Boolean(item.due && item.done && item.done !== row.version),
         version: row.version, changed: item.seen !== row.version, values: row.values };
     });
-    return { revision: saved.revision, columns, entries };
+    return { revision: saved.revision, tracking: true, columns, entries };
   }
   if (body.revision !== saved.revision) throw conflict();
-  const item = items.find((entry) => entry.id === body.id);
-  if (body.action !== "pin" && !item) throw notFound();
-  if (body.action === "unpin") items.splice(items.indexOf(item), 1);
+  if (["pin", "capture"].includes(body.action)) await capture(ctx, body, items);
+  else if (["clean", "regroup", "acknowledge"].includes(body.action)) await organize(ctx, body, items);
   else {
-    const rowId = body.action === "pin" ? identifier(body.rowId) : item.rowId;
-    const row = (await visible(ctx, [rowId])).get(rowId);
-    if (!row || (body.action !== "pin" && row.org !== item.org)) throw notFound();
-    if (body.version !== row.version) throw conflict();
-    if (body.action === "seen") item.seen = row.version;
+    const item = items.find((entry) => entry.id === body.id);
+    if (!item) throw notFound();
+    if (body.action === "unpin") items.splice(items.indexOf(item), 1);
     else {
-      const group = body.group;
-      if (typeof group !== "string" || !group.trim() || /[\x00-\x1f\x7f]/.test(group) || group.length > 32) throw badRequest("请输入 1 至 32 字的分组名");
-      if (body.action === "move") item.group = group.trim();
-      else {
-        if (items.length >= 60) throw badRequest("本表最多 60 项，请先移除旧记录");
-        if (items.some((other) => other.rowId === rowId && other.org === row.org)) throw badRequest("已在记录夹，请直接调整分组");
-        items.unshift({ id: randomUUID(), group: group.trim(), rowId, org: row.org, seen: row.version });
-      }
+      const row = (await visible(ctx, [item.rowId])).get(item.rowId);
+      if (!row || row.org !== item.org) throw notFound();
+      if (body.version !== row.version) throw conflict();
+      if (body.action === "seen") item.seen = row.version;
+      else if (body.action === "move") item.group = groupName(body.group);
+      else follow(item, body, row.version);
     }
   }
   const updated = await preferences(auth, scope, { revision: saved.revision, content: { items } });
@@ -94,7 +175,7 @@ async function records(auth, body) {
   const columns = keys.map((key) => eligible.find((col) => col.key === key));
   if (columns.some((col) => !col)) throw badRequest("只能查看配置好的业务标量列");
   const ctx = { auth, name, columns };
-  if (["folder", "pin", "unpin", "move", "seen"].includes(action)) return folder(ctx, body);
+  if (["folder", "pin", "unpin", "move", "seen", "capture", "plan", "finish", "resume", "regroup", "acknowledge", "clean"].includes(action)) return folder(ctx, body);
   if (["policy", "toggle"].includes(action)) return threads(ctx, body);
   if (!["discussion", "post", "redact", "resolve", "reopen"].includes(action)) throw badRequest("未知操作");
   const id = identifier(body.rowId);
