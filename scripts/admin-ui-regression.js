@@ -189,7 +189,10 @@ async function main() {
     await dialog.getByPlaceholder("请输入名称", { exact: true }).fill("新建测试");
     state.failSave = true;
     await dialog.getByRole("button", { name: "确认", exact: true }).click();
-    await page.getByText("操作未完成", { exact: true }).waitFor();
+    await dialog.getByText("新增结果未确认", { exact: true }).waitFor();
+    assert(await dialog.getByRole("button", {name:"确认",exact:true}).isDisabled());
+    await dialog.getByLabel(/我已另行核对/).check();
+    assert.equal(state.writes.length,1);
     assert.equal(await dialog.getByPlaceholder("请输入名称", { exact: true }).inputValue(), "新建测试");
     state.failSave = false;
     const writeCount = state.writes.length;
