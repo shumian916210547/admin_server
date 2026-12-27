@@ -12,7 +12,6 @@ const { badRequest, HttpError } = require("../lib/http-error");
  */
 async function verifySelection(auth, input) {
   const { className, exportColumns, filters, limit, select } = input;
-  const fields = await businessFields(auth, className);
   const condition = filters?.[0];
   const ids = condition?.value;
   if (Object.keys(input).some((key) => !["className", "exportColumns", "filters", "limit", "select"].includes(key)) ||
@@ -25,6 +24,8 @@ async function verifySelection(auth, input) {
       ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id))) {
     throw badRequest("请检查导出列、标识和数量");
   }
+  // 先验证清单结构与标识数量，合法请求仍要按最新授权重新核对允许导出的字段。
+  const fields = await businessFields(auth, className);
   if (exportColumns.some((key) => !Object.hasOwn(fields, key) || !fields[key].isTable ||
       ["company", "ACL", "password", "sessionToken", "authData"].includes(key) ||
       fields[key].editComponent === "ElInputPassword")) {

@@ -1082,3 +1082,10 @@ Web 与 API 需配套升级。管理员先在隔离环境验证备份可恢复�
 需企业管理员。POST `/api/schema-catalog` 只接受 `{"action":"inventory"}`，限流、CSRF、不缓存。一次本企业元数据读取和一次服务端物理目录检查。仅返回已配置且类型一致的业务字段，排除平台表、口令控件等敏感项和目录外的关联。不会返回业务行、默认值、组件选项和外部目标。500 份配置或 4000 个已声明字段以上拒绝整份，无法核实的配置标注跳过项。结果不是事务快照，范围不包括业务代码、工作区规则或本目录以外的引用，不能据此删除字段。
 
 先升级 API 再升级 Web，无迁移，回退 Web 不影响业务配置。配对运行 `ADMIN_TEST_VIEWS=1 ADMIN_TEST_CATALOG=1 npm run test:integration`。产品参考为 2026-12-27 查阅的 [Budibase 表关系](https://docs.budibase.com/docs/relationships) 与 [ToolJet 表列](https://docs.tooljet.ai/docs/widgets/table/table-columns/)。本项目侧重企业内已有结构的审查与交接，未实测第三方平台。
+
+
+## 跨页交接中的选取和数据量
+
+2026-12-27 PST。打开业务表的导出预览，可限定某列整格匹配，也可按有值或缺值筛选。数字零和布尔假都算有值。切换条件后重新选行，误清空或误选可撤销最近一次操作。撤销只限同一预览。勾选遮盖后按遮盖后的文字查找，不再匹配的行会移出选择，不能撤销恢复。遮盖仅属于本次交接显示与文件输出，并非字段访问控制。
+
+跨页预览在全部可选列均为标量且不超过 49 列时，只请求这些列、标识及修改版本。包含复杂列或列数更大时保留原协议，下载仍重新核对授权、版本和列。关闭预览、切换范围或停止读取时取消当前浏览器读取，不保证数据库立即停止。无效复验请求在已认证和 CSRF 检查后、读取字段配置前拒绝，无迁移。使用 `ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_OUTPUT=1 ADMIN_TEST_PAGING=1 ADMIN_TEST_PICK=1 ADMIN_TEST_VIEWS=1 npm run test:integration`，另跑各宽度物料首用的只读交接。
