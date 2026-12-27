@@ -415,6 +415,27 @@ async function verifyDynamicQuery(admin, other, page) {
     for (const item of [{ value: [] }, { value: ["订单甲", "订单甲"] }, { value: [{}] }, { field: "amount" }, { field: "company" }]) {
       assert.equal((await api(admin, path, { method: "POST", body: { ...body, filters: [{ ...filter, ...item }] } })).status, 400);
     }
+    const listing = { ...filter, value: ["订单甲", "未收录", "记录0元"] };
+    /** @param {object} actor 会话。 @param {object} patch 可选参数变体。 @param {boolean} csrf 是否提供令牌。 @returns {Promise<object>} 隔离核对结果。 */
+    const coverage = (actor, patch = {}, csrf = true) => api(actor, "/api/data/analysis/coverage", {
+      method: "POST", csrf, body: { ...body, filters: [listing], columns: ["name"], ...patch },
+    });
+    const stats = await coverage(admin);
+    assert.equal(stats.status, 200);
+    assert.deepEqual(Object.keys(stats.data).sort(), ["checkedAt", "counts"]);
+    assert.deepEqual(stats.data.counts, [1, 0, 1]);
+    assert.equal(stats.response.headers.get("cache-control"), "no-store");
+    const restrict = { field: "amount", operator: "equalTo", value: 0 };
+    assert.deepEqual((await coverage(admin, { filters: [listing, restrict] })).data.counts, [0, 0, 1]);
+    assert.equal((await coverage({})).status, 401);
+    assert.equal((await coverage(other)).status, 404);
+    assert.equal((await coverage(admin, {}, false)).status, 403);
+    for (const patch of [{ columns: ["amount", "name"] }, { filters: [listing, listing] }, { filters: [] },
+      { filters: [{ ...listing, value: ["重复", "重复"] }] }, { limit: 10 }, { verifyRevision: "a".repeat(64) },
+      { columns: ["company"], filters: [{ ...listing, field: "company" }] }]) {
+      assert.equal((await coverage(admin, patch)).status, 400);
+    }
+    console.log("PASS 逐值计数 1、0、1，叠加金额零后 0、0、1，匿名、跨企、CSRF、重复项、伪列和附带参数拒绝，禁止缓存且无原行");
     console.log("PASS 清单核对精确匹配、投影和零值，错企、CSRF、错误类型和嵌套拒绝");
   }
   if (process.env.ADMIN_TEST_EDITING === "1") {

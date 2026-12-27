@@ -47,7 +47,7 @@ const { boards } = require("../../services/boards.service");
 const { review } = require("../../services/review.service");
 const { setup } = require("../../services/setup.service");
 const { intake } = require("../../services/intake.service");
-const { analyze, report } = require("../../services/analysis.service");
+const { analyze, report, listCoverage } = require("../../services/analysis.service");
 const { getReadiness } = require("../../services/readiness.service");
 const {
   serialize,
@@ -459,6 +459,20 @@ router.post("/intake", csrfGuard, rateLimit({
   message: { error: { code: "INTAKE_BUSY", message: "请稍后再试" } },
 }), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "no-store").json({ data: await intake(req.auth, req.body), requestId: req.requestId });
+}));
+
+/**
+ * @param {import("express").Request} req 已认证的单列精确清单及筛选，按租户和账号限频。
+ * @param {import("express").Response} res 仅发送计数与时间，禁止缓存。
+ * @returns {Promise<void>} 只读核对，鉴权、容量及参数错误交给统一处理。
+ */
+router.post("/data/analysis/coverage", csrfGuard, rateLimit({
+  windowMs: 60000, limit: 24, standardHeaders: "draft-8", legacyHeaders: false,
+  /** @param {import("express").Request} req 已认证请求。 @returns {string} 账号在当前企业内的限频键。 */
+  keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`,
+  message: { error: { code: "COVERAGE_LIMIT", message: "核对过于频繁，请稍后重试" } },
+}), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await listCoverage(req.auth, req.body), requestId: req.requestId });
 }));
 
 /**

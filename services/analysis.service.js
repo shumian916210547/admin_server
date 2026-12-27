@@ -121,4 +121,26 @@ async function report(auth, input) {
   const data = await analyze(auth, { className: input.className, columns, filters: input.filters }, { report: input });
   return calculate(input, data);
 }
-module.exports = { analyze, report, boundedRows };
+/**
+ * @param {object} auth 当前真实会话。 @param {object} input 业务表、原筛选、排序和唯一待查清单列。
+ * @returns {Promise<object>} 只返回与清单顺序一致的逐项计数和核对时间，空缺不推断授权范围之外的存在性。
+ * @throws {HttpError} 复用核对的权限、组织、行列与容量边界。无法精确对齐的结果拒绝整次交付。
+ */
+async function listCoverage(auth, input) {
+  const { columns, filters } = input || {};
+  if (!Array.isArray(columns) || columns.length !== 1 || typeof columns[0] !== "string" ||
+      !Array.isArray(filters) || filters.length > 40) throw badRequest("请选择一个已应用清单");
+  const matches = filters.filter((item) => item?.field === columns[0]);
+  if (matches.length !== 1 || matches[0].operator !== "containedIn" || !isTextSelection(matches[0].value)) {
+    throw badRequest("请按原清单核对，不能重复指定同一列");
+  }
+  const snapshot = await analyze(auth, input);
+  const counts = new Map(matches[0].value.map((key) => [key, 0]));
+  for (const [value] of snapshot.rows) {
+    if (!counts.has(value)) throw new HttpError(422, "COVERAGE_MISMATCH", "清单与结果不能精确对应，请重新查询");
+    counts.set(value, counts.get(value) + 1);
+  }
+  return { counts: [...counts.values()], checkedAt: snapshot.checkedAt };
+}
+
+module.exports = { analyze, report, boundedRows, listCoverage };
