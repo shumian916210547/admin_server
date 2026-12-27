@@ -446,6 +446,21 @@ async function verifyDynamicQuery(admin, other, page) {
     const snapshot = await api(admin, endpoint, { method: "POST", body });
     assert.equal(snapshot.status, 200);
     assert.deepEqual(snapshot.data.rows, [[-1.25], [0]]);
+    if (process.env.ADMIN_TEST_REVISION === "1") {
+      const check = { ...body, verifyRevision: snapshot.data.revision };
+      assert.match(check.verifyRevision, /^[a-f0-9]{64}$/);
+      const response = await api(admin, endpoint, { method: "POST", body: check });
+      assert.equal(response.data.current, true);
+      assert.deepEqual(Object.keys(response.data).sort(), ["checkedAt", "current"]);
+      assert.equal(response.response.headers.get("cache-control"), "no-store");
+      assert.equal((await api({}, endpoint, { method:"POST", body:check })).status, 401);
+      assert.equal((await api(admin, endpoint, { method:"POST", csrf:false, body:check })).status, 403);
+      assert.equal((await api(other, endpoint, { method:"POST", body:check })).status, 404);
+      assert.equal((await api(admin, endpoint, { method:"POST", body:{ ...check,verifyRevision:true } })).status, 400);
+      const changed = await api(admin, endpoint, { method:"POST", body:{ ...check,sort:{field:"amount",direction:"desc"} } });
+      assert.equal(changed.data.current, false);
+      console.log("PASS 核对复验仅回状态和时间，匿名、CSRF、跨企与非法版本拒绝，逆序判为变化");
+    }
     assert.equal(snapshot.response.headers.get("cache-control"), "no-store");
     assert.equal((await api({}, endpoint, { method: "POST", body })).status, 401);
     assert.equal((await api(admin, endpoint, { method: "POST", csrf: false, body })).status, 403);
@@ -472,6 +487,16 @@ async function verifyDynamicQuery(admin, other, page) {
   await page.goto(`${process.env.PUBLIC_ORIGIN}/business/rows`);
   const rows = page.locator(".common-table__data-wrap .el-table__body-wrapper");
   await rows.getByText("订单甲", { exact: true }).first().waitFor();
+  if (process.env.ADMIN_TEST_ANALYSIS === "1" && process.env.ADMIN_TEST_REVISION === "1") {
+    await require("./revision-browser")(page, async () => {
+      const row = (await api(admin, '/api/data/query', { method:'POST', body:query })).data.data[1];
+      const res = await api(admin, "/api/data/" + className + "/" + row.objectId, {
+        method:"PUT", body:{ attributes:{ amount:0 }, ifUpdatedAt:row.updatedAt },
+      });
+      assert.equal(res.status, 200);
+      assert.notEqual(res.data.updatedAt,row.updatedAt);
+    });
+  }
   const form = page.locator(".common-table__filters");
   const search = form.getByRole("button", { name: "查询", exact: true });
   const name = form.getByPlaceholder("请输入名称", { exact: true });
@@ -537,6 +562,13 @@ async function verifyDynamicQuery(admin, other, page) {
     const complete = await api(admin, endpoint, { method: "POST", body: data });
     assert.equal(complete.status, 200);
     assert.equal(complete.data.rows.length, 500);
+    if (process.env.ADMIN_TEST_REVISION === "1") {
+      const verified = await api(admin, endpoint, { method:"POST", body:{ ...data,verifyRevision:complete.data.revision } });
+      assert.equal(verified.data.current,true);
+      const bytes = result => Buffer.byteLength(JSON.stringify(result.data));
+      assert(bytes(verified) < 80);
+      console.log("PASS 五百行核对复验 data 字节", bytes(complete), "→", bytes(verified));
+    }
     await new Parse.Object(className).save({ company, name: "核对容量", amount: 500 }, master);
     const blocked = await api(admin, endpoint, { method: "POST", body: data });
     assert.equal(blocked.status, 422);
