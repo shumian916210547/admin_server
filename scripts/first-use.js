@@ -286,6 +286,13 @@ module.exports = async function firstUse(browser) {
       console.log("PASS", width, Math.round(performance.now() - total));
       return;
     }
+    if (process.env.ADMIN_TEST_PREPARE === "1") {
+      await require("./prepare-browser")({ page, width, click, fill, button, dialog, press });
+      measure("来料整理和三条入账");
+      assert.deepEqual(errors, []);
+      console.log("PASS", width, Math.round(performance.now() - total));
+      return;
+    }
     const cards = process.env.ADMIN_TEST_CARDS === "1";
     if (cards) await require("./card-browser").preview({ page, width, button, dialog, click });
     if (process.env.ADMIN_TEST_SEARCH === "1") {
