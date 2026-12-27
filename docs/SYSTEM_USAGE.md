@@ -761,3 +761,12 @@ Web 与 API 需配套升级。管理员先在隔离环境验证备份可恢复�
 先构建相邻 Web，配置隔离测试 PostgreSQL 和 Chromium，再运行 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_SPLIT=1 ADMIN_TEST_ENTRY=1 ADMIN_TEST_WIDTH=390 npm run test:integration`，宽度改为 1440 可复验桌面。使用首次建表过程生成的两个普通账号。会有一次预期的无效密码错误，另有一次仅中断管理脚本请求，认证、业务和权限接口均使用真实服务。不得指向现场系统。
 
 默认实际登录回归会输出同源 `/assets/` 中已完成的 JS 和 CSS 请求解码字节合计，分别在登录表单可见和系统健康卡就绪时采集。首页是累计读数，非网络压缩流量或用户体验时间。测试不记录会话、账号、口令或资源请求 URL。
+
+### 记录跟进
+
+通过同一受保护的 `POST /api/records` 入口处理。只有 `folder` 返回 `tracking: true` 才支持扩展。所有写请求携带 `className` 和当前 `revision`。重复、缺失或过期的任一目标导致整批失败。冲突时刷新后核对内容再提交，勿重试旧载荷。
+
+- `capture` 传 `group` 和 1 至 20 项 `rows`，每项为当前行 `rowId, version`，总量上限 60。
+- `plan` 传引用 `id, version` 和完整 `note, due`。限单行 240 个 UTF-16 单元及有效 YYYY-MM-DD 日历日，空串表示清除。`finish, resume` 以当前业务行版本结清和重开个人跟进。标记已核对与完成跟进各自独立。
+- `regroup` 和 `acknowledge` 传引用 `rows`（`id, version`）。前者另传 `group`，后者要求每项均有变化。`clean` 仅传仍失效引用的 `rows`（`id`），永久移除私人附注。
+- 扩展使用已有偏好表。先更新 API 后更新 Web。回退先退 Web，旧 API 读取原分组，后续移除引用也会丢弃附注。变更前备份工作区，回退保留数据。`ADMIN_TEST_RECORDS=1 npm run test:integration` 验证真实接口。配套前端另启 `ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1` 验证操作路径。

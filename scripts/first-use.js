@@ -518,6 +518,29 @@ module.exports = async function firstUse(browser) {
       await fill(page.locator(".el-message-box:visible input"), "重点");
       await click(button("确认移动"));
       await dialog().getByText("重点 · 已核对").waitFor();
+      await click(button("编辑个人跟进", dialog()).first());
+      await fill(dialog().getByLabel("个人备注"), "盘点包装[0]");
+      await fill(dialog().getByLabel("跟进日"), "2000-01-01");
+      await click(button("保存跟进", dialog()));
+      await dialog().getByText("个人备注 · 盘点包装[0]").waitFor();
+      const search = dialog().getByLabel("检索记录夹");
+      const status = dialog().getByLabel("按跟进进度筛选");
+      await fill(search, "[0]");
+      await dialog().getByText("显示 1 / 2 项").waitFor();
+      await status.selectOption("已逾期");
+      await dialog().getByText("已逾期 · 2000-01-01").waitFor();
+      await click(button("完成跟进", dialog()));
+      await dialog().getByText("显示 0 / 2 项").waitFor();
+      await status.selectOption("已完成");
+      await click(button("重开跟进", dialog()));
+      await dialog().getByText("显示 0 / 2 项").waitFor();
+      await status.selectOption("待跟进");
+      await dialog().getByText("已逾期 · 2000-01-01").waitFor();
+      assert(await dialog().locator(".folder").evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) {
+        await dialog().locator(".folder article").last().scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `followup-${width}.png`) });
+      }
       await click(button("逐行讨论", dialog()));
       await pickRow("垫片");
       assert.equal(await button("停用本表讨论",dialog()).count(), 0);
@@ -528,6 +551,25 @@ module.exports = async function firstUse(browser) {
       page = approver;
       await click(button("记录夹与讨论"));
       await dialog().getByText("显示 0 / 0 项").waitFor();
+      assert.equal(await dialog().getByText(/盘点包装/).count(), 0);
+      await click(dialog().getByText("批量收入本页记录"));
+      for (const name of ["垫片", "螺母"]) await click(dialog().locator(".folder__candidates label").filter({ hasText: name }));
+      await click(button("预览收入 2 行", dialog()));
+      const prompt = page.locator(".folder-confirm:visible");
+      const preview = await prompt.innerText();
+      assert(preview.includes("垫片") && preview.includes("螺母") && !preview.includes("支架"));
+      await click(button("取消", prompt));
+      await dialog().getByText("显示 0 / 0 项").waitFor();
+      await click(button("预览收入 2 行", dialog()));
+      await click(button("确定操作", prompt));
+      await dialog().getByText("显示 2 / 2 项").waitFor();
+      assert.equal(await dialog().locator(".folder__candidates input:disabled").count(), 2);
+      await click(button("本段合并到分组", dialog()));
+      await fill(page.locator(".el-message-box:visible input"), "常用件");
+      await click(button("确认移动"));
+      await click(button("确定操作", prompt));
+      await dialog().getByText("常用件 · 已核对").nth(1).waitFor();
+      console.log("PASS 私人备注、字面搜索、日期队列、完成重开、批量预览取消与确认、已收入排除和合组");
       await click(button("逐行讨论", dialog()));
       await pickRow("垫片");
       await dialog().getByText("请核查库位").waitFor();
@@ -538,7 +580,6 @@ module.exports = async function firstUse(browser) {
       await button("重新打开讨论", dialog()).waitFor();
       await press("Escape");
       await dialog().waitFor({ state: "hidden" });
-      if (!reviewing) await page.close();
       page = member;
       await click(button("刷新内容", dialog()));
       await dialog().getByText("库位已核实").waitFor();
@@ -610,7 +651,7 @@ module.exports = async function firstUse(browser) {
       assert(csv.includes("已核实登记信息") && csv.includes("'=复核登记数量"));
       await press("Escape");
       await dialog().waitFor({ state: "hidden" });
-      await page.close();
+      if (!records) await page.close();
       page = operator;
       await click(button("收件箱", dialog()));
       await dialog().locator("article").getByText("已核实登记信息").waitFor();
@@ -775,6 +816,9 @@ module.exports = async function firstUse(browser) {
     if (records) {
       await click(button("记录夹与讨论"));
       await dialog().getByText("显示 2 / 2 项").waitFor();
+      await dialog().getByText("个人备注 · 盘点包装[0]").waitFor();
+      await dialog().getByText("已逾期 · 2000-01-01").waitFor();
+      console.log("PASS 第二浏览器恢复同一行私人跟进和备注");
       await dialog().getByLabel("按分组筛选").selectOption("日常核对");
       await dialog().getByText("显示 1 / 2 项").waitFor();
       assert.equal(await dialog().getByText(/更新日期 ·/).count(), 0);
@@ -1019,6 +1063,42 @@ module.exports = async function firstUse(browser) {
     measure("未分配台账的账号");
     if (process.env.ADMIN_TEST_ENTRY === "1") await require("./entry-check")(browser, password, width);
 
+    if (records) {
+      // 主要台账及权限验收已结束。由最初的管理员在隔离租户编辑两行，再处理失效个人引用。
+      await page.close();
+      page = approver;
+      await page.reload();
+      const row = (name) => page.locator(".common-table__data .el-table__row").filter({ hasText: name }).first();
+      await row("垫片").waitFor({ state: "attached" });
+      const sizes = await page.locator(".common-table").first().evaluate((element) => {
+        const height = (part) => Math.round(element.querySelector(".common-table__" + part).getBoundingClientRect().height);
+        return { full: Math.round(element.getBoundingClientRect().height), top: height("top"), table: height("data-wrap"), bottom: height("bottom") };
+      });
+      console.log("STEP 行操作前可用高度", width, JSON.stringify(sizes));
+      assert(sizes.table >= 140);
+      for (const name of ["垫片", "螺母"]) {
+        await click(button("修改", row(name)));
+        await fill(field("名称").locator("input"), name + "新批次");
+        await submit();
+        await row(name + "新批次").waitFor();
+      }
+      await click(button("记录夹与讨论"));
+      await click(button("核对本段更新（2）", dialog()));
+      await click(button("确定操作"));
+      await dialog().getByText("常用件 · 已核对").nth(1).waitFor();
+      await press("Escape");
+      await dialog().waitFor({ state: "hidden" });
+      for (const name of ["垫片新批次", "螺母新批次"]) {
+        await click(button("删除", row(name)));
+        await click(button("删除", page.locator(".el-popconfirm:visible")));
+        await row(name).waitFor({ state: "hidden" });
+      }
+      await click(button("记录夹与讨论"));
+      await click(button("清理本段失效引用（2）", dialog()));
+      await click(button("确定操作"));
+      await dialog().getByText("显示 0 / 0 项").waitFor();
+      console.log("PASS 管理员业务页实改两行、成组核对新版本，移除两个合成样本后成组清理本人失效引用");
+    }
     console.log("PASS", width, Math.round(performance.now() - total));
     assert.deepEqual(errors, []);
   } finally {

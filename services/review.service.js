@@ -34,7 +34,7 @@ async function visible(ctx, ids, details = false) {
   const wanted = new Set(ids);
   const keys = details ? ctx.columns.map((col) => col.key) : [];
   const result = await queryRecords(ctx.auth, { className: ctx.name, limit: 500, select: ["updatedAt", ...keys],
-    filters: [{ field: "objectId", operator: "containedIn", value: [...wanted] }] });
+    filters: [{ field: "objectId", operator: "containedIn", value: [...wanted] }] }, { count: false });
   return new Map(result.data.filter((record) => wanted.has(record.objectId)).map((record) => [record.objectId, record]));
 }
 
