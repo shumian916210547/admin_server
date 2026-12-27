@@ -1008,7 +1008,30 @@ async function hardenAllClassPermissions() {
   return changed;
 }
 
+/**
+ * 授权动态业务表后，取本租户 Schema 配置与实际字段的交集。平台类和无租户字段的类不进入工作区。
+ * @param {object} auth 必填，来自 authenticate。 @param {string} input 必填，动态表名。
+ * @returns {Promise<object>} 有效字段映射，无写入。无权限 403，Schema 缺失、重复或不匹配 404。
+ */
+async function businessFields(auth, input) {
+  const className = ensureClassName(input);
+  if (className.startsWith("_") || isConfigurationClass(className) || GLOBAL_READ_CLASSES.has(className)) throw forbidden();
+  await authorizeAction(auth, className, "query");
+  const lookup = new Parse.Query("Schema");
+  lookup.equalTo("company", pointer("Company", auth.companyId));
+  lookup.equalTo("name", className);
+  lookup.limit(2);
+  const matches = await lookup.find(master);
+  if (matches.length !== 1) throw notFound("当前企业尚未配置唯一的业务表");
+  const actual = (await new Parse.Schema(className).get(master)).fields;
+  if (actual.company?.type !== "Pointer" || actual.company.targetClass !== "Company") throw notFound("业务表缺少租户边界");
+  const metadata = matches[0].get("fields") || {};
+  return Object.fromEntries(Object.entries(metadata).filter(([key, field]) =>
+    Object.hasOwn(actual, key) && field?.type && field.type === actual[key].type));
+}
+
 module.exports = {
+  businessFields,
   master,
   pointer,
   objectId,

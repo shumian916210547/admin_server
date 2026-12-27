@@ -401,7 +401,99 @@ async function verifyDynamicQuery(admin, other, page) {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
   await page.setViewportSize({ width: 1440, height: 1000 });
+  if (process.env.ADMIN_TEST_VIEWS === "1") await verifyViews(admin, other, page, company, route);
   console.log("PASS 真实动态页精确匹配、重置、数值区间、排序、未提交编辑隔离、跨页 CSV 内容与窄屏");
+}
+
+/**
+ * 复用真实动态页和独立账号，覆盖隔离、版本并发、撤权和字段失效。仅写本次临时集群。
+ * @param {object} admin 本企业管理员。 @param {object} other 另一企业管理员。
+ * @param {import("playwright").Page} page 登录的 Chromium 页。 @param {object} company 本企业 Parse 对象。
+ * @param {object} route 已建立的动态路由。 @returns {Promise<void>} 断言失败终止回归。
+ */
+async function verifyViews(admin, other, page, company, route) {
+  const Parse = require("parse/node");
+  const master = { useMasterKey: true };
+  const endpoint = "/api/account/views/PublishRegression";
+  const view = { columns: ["amount", "name"], density: "default", pageSize: 20, where: { amount: [0, 10] }, exact: {}, sort: null };
+  const body = { revision: 0, action: "create", name: "正向核对", view };
+  assert.equal((await api({}, endpoint)).status, 401);
+  assert.equal((await api(admin, endpoint, { method: "POST", csrf: false, body })).status, 403);
+  assert.equal((await api(admin, "/api/account/views/AdminSession")).status, 403);
+  assert.equal((await api(other, endpoint)).status, 404);
+  for (const bad of [{ columns: ["company"] }, { where: { amount: [3, 0] } }, { where: { name: { $ne: "x" } } },
+    { columns: ["name", "name"] }, { pageSize: 1 }, { where: { unknown: "x" } }, { sort: { field: "company", direction: "asc" } }]) {
+    assert.equal((await api(admin, endpoint, { method: "POST", body: { ...body, view: { ...view, ...bad } } })).status, 400);
+  }
+  const role = await api(admin, "/api/positions", {
+    method: "POST", body: { name: "业务检索岗", pagePermissions: [{ routeId: route.id, permissions: ["permission:query"] }] },
+  });
+  assert.equal(role.status, 201);
+  const password = crypto.randomBytes(24).toString("hex");
+  const username = `reader-${crypto.randomUUID()}`;
+  const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
+  const reader = await login(username, password);
+  const results = await Promise.all([1, 2].map(() => api({ ...reader }, endpoint, { method: "POST", body })));
+  assert.deepEqual(results.map((item) => item.status).sort(), [200, 409]);
+  assert.equal((await api(reader, endpoint)).data.items.length, 1);
+  assert.equal((await api(admin, endpoint)).data.items.length, 0);
+  account.unset("role");
+  await account.save(null, master);
+  assert.equal((await api(reader, endpoint)).status, 403);
+  assert.equal((await api(reader, endpoint, { method: "POST", body })).status, 403);
+  console.log("PASS 个人视图并发写入、同企隔离、跨企、撤权、CSRF、字段和条件校验");
+  const launch = page.getByRole("button", { name: /^个人视图（/ });
+  await launch.click();
+  const dialog = page.getByRole("dialog", { name: "个人视图" });
+  await dialog.getByPlaceholder("视图名称，如待处理订单").fill("金额复核");
+  await dialog.getByRole("button", { name: "上移金额" }).click();
+  await dialog.getByText("宽松", { exact: true }).click();
+  await dialog.getByRole("button", { name: "保存新视图" }).click();
+  await dialog.getByRole("button", { name: "设为默认" }).click();
+  await dialog.getByText("取消默认", { exact: true }).waitFor();
+  await run(process.execPath, ["scripts/migrate-workspace.js"], "已有视图时重复迁移");
+  const saved = (await api(admin, endpoint)).data;
+  assert.deepEqual(saved.items[0].view.where, { amount: [-1.25, 10] });
+  assert.equal(saved.items[0].view.density, "large");
+  assert.deepEqual(saved.items[0].view.columns, ["amount", "name"]);
+  await page.reload();
+  await page.getByText(/共\s*12\s*条/).first().waitFor();
+  const header = page.locator(".common-table__data .el-table__header-wrapper th");
+  assert.match(await header.first().innerText(), /金额/);
+  await page.locator(".common-table__data.el-table--large").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await launch.click();
+  await dialog.getByText("名称", { exact: true }).click();
+  assert.equal(await dialog.getByRole("checkbox", { name: "名称" }).isChecked(), false);
+  assert(await dialog.evaluate((box) => box.scrollWidth <= box.clientWidth + 2));
+  if (process.env.ADMIN_TEST_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, "views-mobile.png") });
+  await dialog.getByRole("button", { name: "仅应用布局" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await header.getByText("名称", { exact: true }).count(), 0);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole("button", { name: "导出", exact: true }).click();
+  const exporter = page.locator(".el-dialog:visible");
+  await exporter.getByText(/已加载 10 条/).waitFor();
+  await exporter.locator(".el-table__body-wrapper .el-checkbox").first().click();
+  const waitDownload = page.waitForEvent("download");
+  await exporter.getByRole("button", { name: "确认", exact: true }).click();
+  const text = await fs.readFile(await (await waitDownload).path(), "utf8");
+  assert(text.includes("金额") && !text.includes("名称") && !text.includes("记录-1.25元"));
+  await exporter.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "恢复原表" }).click();
+  await page.getByText(/共\s*14\s*条/).first().waitFor();
+  await page.getByRole("button", { name: "金额复核 · 默认" }).click();
+  await page.getByText(/共\s*12\s*条/).first().waitFor();
+  const record = await new Parse.Query("Schema").equalTo("name", "PublishRegression").equalTo("company", company).first(master);
+  const fields = record.get("fields");
+  await record.save({ fields: { ...fields, amount: { ...fields.amount, isFilter: false } } }, master);
+  const stale = (await api(admin, endpoint)).data.items[0];
+  assert(stale.stale && !stale.view);
+  const deleted = await api(admin, endpoint, { method: "POST", body: { revision: saved.revision, action: "delete", id: stale.id } });
+  assert.deepEqual(deleted.data.items, []);
+  assert.equal(deleted.data.defaultId, null);
+  await record.save({ fields }, master);
+  console.log("PASS 真实浏览器保存成功条件、默认恢复、列顺序与间距、390px 布局、原表切换、字段失效与清理");
 }
 
 /**
@@ -560,6 +652,7 @@ async function main() {
     await listen(parseServer.server, internalPort);
     await run(process.execPath, ["scripts/seed-initial-data.js"], "隔离数据初始化");
     await run(process.execPath, ["scripts/migrate-collab.js"], "隔离协同迁移");
+    await run(process.execPath, ["scripts/migrate-workspace.js"], "个人工作区迁移");
     await run(process.execPath, ["scripts/migrate-camera.js"], "隔离视频迁移");
     await listen(http.createServer(require("../app-factory").createPublicApp()), publicPort);
     console.log("PASS 独立 PostgreSQL/Parse/BFF 启动与首次初始化，现有环境未改动");
@@ -712,7 +805,7 @@ async function main() {
         console.log("PASS 真实数据 CSV 当前页默认、显式全量范围、清除旧选择及下载");
       }
     }
-    if (process.env.ADMIN_TEST_QUERY === "1") await verifyDynamicQuery(admin, other, page);
+    if (process.env.ADMIN_TEST_QUERY === "1" || process.env.ADMIN_TEST_VIEWS === "1") await verifyDynamicQuery(admin, other, page);
     if (process.env.ADMIN_TEST_POSITION === "1") await verifyPositionPreview(admin, other, page);
     if (process.env.ADMIN_TEST_REVIEW === "1") await verifyMemberReview(admin, other, page);
     assert.deepEqual(errors, []);
@@ -735,6 +828,7 @@ async function main() {
         await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
       }
       if (parseServer) {
+        await require("../services/workspace-db.service").pool.end();
         await require("../services/camera-db.service").pool.end();
         await require("../services/collab-database.service").closeCollabPool();
         await parseServer.handleShutdown();
