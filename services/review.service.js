@@ -31,10 +31,11 @@ async function transact(handler) {
  */
 async function visible(ctx, ids, details = false) {
   if (!ids.length) return new Map();
+  const wanted = new Set(ids);
   const keys = details ? ctx.columns.map((col) => col.key) : [];
   const result = await queryRecords(ctx.auth, { className: ctx.name, limit: 500, select: ["updatedAt", ...keys],
-    filters: [{ field: "objectId", operator: "containedIn", value: [...new Set(ids)] }] });
-  return new Map(result.data.filter((record) => ids.includes(record.objectId)).map((record) => [record.objectId, record]));
+    filters: [{ field: "objectId", operator: "containedIn", value: [...wanted] }] });
+  return new Map(result.data.filter((record) => wanted.has(record.objectId)).map((record) => [record.objectId, record]));
 }
 
 /** @param {object} ctx 可信上下文。 @param {string} id 待复核原记录。 @returns {Promise<object>} 以实际更新时间绑定送审版本，失效/越权均不显示。 */
@@ -137,14 +138,87 @@ async function mark(ctx, data) {
 }
 
 /**
+ * @param {object} ctx 当前真实权限和表。 @param {object} body 收件人明确选定的消息版本和目标状态。
+ * @returns {Promise<object>} 只操作本人授权业务行的通知，单页最多六个。版本、收件人或可见性变化时拒绝整批，不修改审批。
+ */
+async function markMany(ctx, body) {
+  const { messages, state } = body;
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 6) throw badRequest("请勾选本页 1 到 6 条通知");
+  for (const item of messages) {
+    inputs({ action: "mark", id: item?.id, revision: item?.revision, state });
+    if (item.revision > 2147483647) throw badRequest("通知版本无效");
+  }
+  const ids = messages.map((item) => item.id);
+  if (new Set(ids).size !== ids.length) throw badRequest("不能重复选择同一条通知");
+  const base = [...ctx.scope, ctx.auth.userId, ids];
+  const rows = await transact(async (db) => (await db.query(`SELECT id,row_id FROM admin_workspace.review_request
+    WHERE company_id=$1 AND class_name=$2 AND applicant=$3 AND id=ANY($4::uuid[])`, base)).rows);
+  if (rows.length !== ids.length) throw forbidden();
+  const allowed = await visible(ctx, rows.map((row) => row.row_id));
+  if (rows.some((row) => !allowed.has(row.row_id))) throw forbidden();
+  return transact(async (db) => {
+    const result = await db.query(`WITH selected AS MATERIALIZED (
+        SELECT request_id FROM admin_workspace.review_notice n
+        JOIN unnest($4::uuid[], $5::integer[]) AS source(id,version)
+          ON n.request_id=source.id AND n.revision=source.version
+        WHERE n.company_id=$1 AND n.class_name=$2 AND n.recipient=$3 ORDER BY request_id FOR UPDATE OF n
+      ) UPDATE admin_workspace.review_notice SET state=$6, revision=revision+1
+        WHERE company_id=$1 AND class_name=$2 AND recipient=$3 AND request_id IN (SELECT request_id FROM selected)
+        AND state<>$6 AND (SELECT count(*) FROM selected)=$7`, [...base, messages.map((item) => item.revision), state, ids.length]);
+    if (!result.rowCount) throw conflict();
+    return { quantity: result.rowCount };
+  });
+}
+
+/**
+ * @param {object} ctx 认证企业、表名与真实列。 @param {object[]} results 有界的工作区候选。
+ * @returns {Promise<Map>} 去重后分组读取当前权限可见的行版本，Parse 查询上限每组 500。不缓存、不在 SQL 事务内等待其他服务。
+ */
+async function allowedRows(ctx, results) {
+  const ids = [...new Set(results.map((row) => row.row_id).filter(Boolean))];
+  const merged = new Map();
+  for (let i = 0; i < ids.length; i += 500) {
+    const part = await visible(ctx, ids.slice(i, i + 500));
+    for (const [id, row] of part) merged.set(id, row);
+  }
+  return merged;
+}
+
+/**
+ * @param {object} body 可选原记录、分段、办理人和时限。 @param {unknown[]} args 参数占位表。 @param {string} user 当前会话用户标识。
+ * @returns {string} 本表固定谓词，不接受客户端指定操作人或列。非法组合返回 400。
+ */
+function refine(body, args, user) {
+  const { rowId = "", window = "", assignment = "", part } = body;
+  if (part !== undefined && (!Number.isInteger(part) || part < 1 || part > 20)) throw badRequest("请核对清单分段");
+  let extra = "";
+  if (rowId !== "") {
+    inputs({ action: "source", rowId });
+    extra += " AND r.row_id=$" + args.push(rowId);
+  }
+  if (assignment !== "") {
+    if (body.action !== "queue" || !["mine", "others"].includes(assignment)) throw badRequest("请核对送审人条件");
+    extra += " AND r.applicant" + (assignment === "mine" ? "=" : "<>") + "$" + args.push(user);
+  }
+  if (window !== "") {
+    if (!["queue", "mine"].includes(body.action)) throw badRequest("当前清单不支持期限筛选");
+    if (window === "soon") extra += " AND r.state='pending' AND r.deadline>=now() AND r.deadline<=now()+interval '24 hours'";
+    else if (window === "late") extra += " AND r.state='pending' AND r.deadline<now()";
+    else if (window === "breach") extra += " AND r.state IN ('approved','returned') AND r.closed_at>r.deadline";
+    else throw badRequest("请选择有效期限");
+  }
+  return extra;
+}
+
+/**
  * @param {object} ctx 可信企业表与用户。 @param {object} body mine、inbox 仅本人，queue 和 audit 仅管理员。
- * @returns {Promise<object>} 以事件/申请创建或通知时间过滤，501 条时拒绝部分统计；逐行与当前组织授权取交集。
+ * @returns {Promise<object>} 以事件/申请创建或通知时间过滤，旧入口最多 500 项，新分段模式先核验最多 2000 项，再按 100 项返回，只统计可见记录。
  */
 async function list(ctx, body) {
   const { state, from, to, topic } = filter(body);
   const args = [...ctx.scope, state, from, to, topic];
   const audit = body.action === "audit", inbox = body.action === "inbox", mine = body.action === "mine";
-  const columns = "r.id,r.row_id,r.topic,r.created_at,r.deadline,r.closed_at,r.state,r.reason,r.conclusion";
+  const columns = "r.id,r.row_id,r.row_version,r.topic,r.created_at,r.deadline,r.closed_at,r.state,r.reason,r.conclusion";
   const sql = audit ? `SELECT e.serial_no,e.actor,e.kind,e.detail,e.happened_at,e.request_id AS id,r.row_id,r.topic
     FROM admin_workspace.review_event e LEFT JOIN admin_workspace.review_request r ON r.id=e.request_id
     WHERE e.company_id=$1 AND e.class_name=$2 AND ($3='' OR e.kind=$3)` :
@@ -156,13 +230,22 @@ async function list(ctx, body) {
   if (inbox || mine) args.push(ctx.auth.userId);
   const date = audit ? "e.happened_at" : inbox ? "n.sent_at" : "r.created_at";
   const order = audit ? "e.serial_no DESC" : date + " DESC,r.id";
+  const extra = refine(body, args, ctx.auth.userId);
+  const limit = body.part === undefined ? 500 : 2000;
   const results = await transact(async (db) => (await db.query(sql + ` AND ($4::date IS NULL OR ${date}>=($4::date::timestamp AT TIME ZONE 'UTC'))
     AND ($5::date IS NULL OR ${date}<(($5::date+1)::timestamp AT TIME ZONE 'UTC'))
-    AND ($6='' OR r.topic=$6) ORDER BY ${order} LIMIT 501`, args)).rows);
-  if (results.length > 500) throw new HttpError(422, "REVIEW_LIMIT", "超过 500 项，请按日期、主题或状态收窄查询");
-  const allowed = await visible(ctx, results.map((row) => row.row_id).filter(Boolean));
-  const items = results.filter((row) => (audit && !row.id) || allowed.has(row.row_id));
-  return { items, asOf: new Date().toISOString() };
+    AND ($6='' OR r.topic=$6) ${extra} ORDER BY ${order} LIMIT ${limit + 1}`, args)).rows);
+  if (results.length > limit) throw new HttpError(422, "REVIEW_LIMIT", "超出清单处理上限，请按原记录、日期、主题或状态收窄查询");
+  const allowed = await allowedRows(ctx, results);
+  const rows = results.filter((row) => (audit && !row.id) || allowed.has(row.row_id));
+  const offset = body.part ? (body.part - 1) * 100 : 0;
+  const items = rows.slice(offset, offset + (body.part ? 100 : limit)).map(({ row_version, ...row }) => {
+    if (!audit && !inbox && body.part && row.state === "pending") {
+      row.changed = allowed.get(row.row_id).updatedAt !== row_version;
+    }
+    return row;
+  });
+  return { items, asOf: new Date().toISOString(), ...(body.part ? { total: rows.length, part: body.part } : {}) };
 }
 
 /**
@@ -190,6 +273,7 @@ async function review(auth, body) {
     delete item.company_id;
     return item;
   }
+  if (action === "markMany") return markMany(ctx, body);
   if (action === "mark") return mark(ctx, data);
   if (["queue", "mine", "audit", "inbox"].includes(action)) return list(ctx, body);
   return close(ctx, data);

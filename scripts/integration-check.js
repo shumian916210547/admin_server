@@ -726,8 +726,51 @@ async function verifyViews(admin, other, page, company, route) {
     const originalRow = await new Parse.Query(className).get(rowId, master);
     await originalRow.save({ amount: originalRow.get("amount") }, master);
     if (originalRow.updatedAt.toISOString() === version) await originalRow.save({ name: originalRow.get("name") }, master);
+    const changed = (await send(admin, "queue", { part: 1, window: "soon" })).data;
+    assert.equal(changed.total, 1);
+    assert.equal(changed.items[0].changed, true);
+    assert.equal(changed.items[0].row_version, undefined);
+    assert.equal((await send(reader, "mine", { part: 1, window: "late" })).data.total, 0);
     assert.equal((await send(admin, "approved", { ...decision, id: again.data.id })).status, 409);
     assert.equal((await send(admin, "returned", { ...decision, id: again.data.id })).status, 200);
+    const store = require("../services/workspace-db.service").pool;
+    const letters = (await send(reader, "inbox", { rowId, part: 1 })).data.items.map(({ id, revision }) => ({ id, revision }));
+    assert.equal(letters.length, 2);
+    const plan = { messages: letters, state: "archived" };
+    assert.equal((await send(reader, "markMany", plan, false)).status, 403);
+    assert.equal((await send(reader, "markMany", { ...plan, messages: [...letters, letters[0]] })).status, 400);
+    assert.equal((await send(admin, "markMany", plan)).status, 403);
+    assert.equal((await send(other, "markMany", plan)).status, 404);
+    assert.equal((await send(reader, "markMany", { ...plan, messages: [letters[0], { ...letters[1], revision: 100 }] })).status, 409);
+    assert.equal((await send(reader, "inbox", { state: "new" })).data.items.length, 2);
+    const parallel = await Promise.all([send(reader, "markMany", plan), send(reader, "markMany", plan)]);
+    assert.deepEqual(parallel.map((result) => result.status).sort(), [200, 409]);
+    assert.equal((await send(reader, "inbox", { state: "archived" })).data.items.length, 2);
+    assert.equal((await send(reader, "mine", { part: 21 })).status, 400);
+    assert.equal((await send(reader, "mine", { assignment: "others" })).status, 400);
+    assert.equal((await send(admin, "audit", { rowId, part: 1 })).data.total, 6);
+    assert.equal((await send(admin, "queue", { assignment: "mine", part: 1 })).data.total, 1);
+    assert.equal((await send(admin, "queue", { assignment: "others", part: 1 })).data.total, 2);
+    assert.equal((await send(admin, "queue", { rowId: "missing", part: 1 })).data.total, 0);
+    assert.equal((await send(admin, "queue", { rowId: rows[1].objectId, part: 1 })).data.total, 0);
+    // 临时库内复制 501 个已办样本，外加一条失效引用，验证先核验行权限再计数和切段。
+    const volume = await store.query(`INSERT INTO admin_workspace.review_request
+        (id,company_id,class_name,applicant,row_id,row_version,topic,state,reason,created_at,deadline,closed_at)
+        SELECT gen_random_uuid(),company_id,class_name,applicant,CASE WHEN i=502 THEN 'missing' ELSE row_id END,
+        row_version,'other','returned','分段验收',now()-interval '3 hours',now()-interval '1 hour',now()
+        FROM admin_workspace.review_request CROSS JOIN generate_series(1,502) AS i WHERE id=$1 RETURNING id`, [id]);
+    try {
+      assert.equal((await send(reader, "mine", { topic: "other" })).status, 422);
+      const firstPart = (await send(reader, "mine", { topic: "other", part: 1, window: "breach" })).data;
+      const tail = (await send(reader, "mine", { topic: "other", part: 6, window: "breach" })).data;
+      assert.equal(firstPart.total, 501);
+      assert.equal(firstPart.items.length, 100);
+      assert.equal(tail.items.length, 1);
+      assert.equal(tail.items[0].row_id, rowId);
+      assert(!firstPart.items.some((item) => item.id === tail.items[0].id));
+      assert.equal((await send(admin, "mine", { topic: "other", part: 1 })).data.total, 0);
+    } finally { await store.query("DELETE FROM admin_workspace.review_request WHERE company_id=$1 AND id=ANY($2::uuid[])", [company.id, volume.rows.map((item) => item.id)]); }
+    console.log("PASS 501 个可见已办与失效引用分段、按行回溯、排除本人、办理时限、批量通知所属与并发冲突全批拒绝");
     const events = (await send(admin, "audit")).data.items;
     assert.equal(events.length, 7);
     assert.equal((await send(admin, "audit", { state: "opened" })).data.items.length, 3);
