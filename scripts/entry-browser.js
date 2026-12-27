@@ -14,6 +14,13 @@ module.exports = async function entryBrowser({ page, width, button, dialog, clic
   const row = (name) => page.locator(".common-table__data .el-table__row").filter({ hasText: name }).first();
   /** @param {string} label 表单标签。 @returns {object} 编辑框。 */
   const input = (label) => field(label).locator("input");
+  if (process.env.ADMIN_TEST_SAVES === "1") {
+    const existing = page.locator(".saved");
+    await existing.getByText(/本页保存记录 · 最近 3 次/).waitFor();
+    await click(existing.locator("summary"));
+    await click(button("清空本页记录", existing));
+    await existing.waitFor({ state: "detached" });
+  }
   await click(button("新建"));
   await pick("所属组织", "物料中心");
   await fill(input("名称"), "临时轴承");
@@ -40,7 +47,32 @@ module.exports = async function entryBrowser({ page, width, button, dialog, clic
   await press("Escape");
   await click(button("继续填写", page.locator(".el-message-box")));
   assert.equal(await input("名称").inputValue(), "临时齿轮");
-  await submit();
+  const panel = page.locator(".saved");
+  if (process.env.ADMIN_TEST_SAVES === "1") {
+    let writes = 0;
+    /** @param {object} req 浏览器请求。 @returns {void} 观察真实新增次数，不读取行内容。 */
+    const count = req => { if (req.method() === "POST" && req.url().endsWith("/api/data/MaterialLedger")) writes++; };
+    page.on("request", count);
+    // 仅截断成功写入后的下一次列表读取。写入和其余查询均来自真实 API。
+    await page.route("**/api/data/query", route => route.abort("failed"), { times: 1 });
+    await submit();
+    await page.getByText(/已新增记录。列表尚未刷新/).waitFor();
+    assert.equal(await page.locator(".common-table__data .el-table__row").count(), 0);
+    await click(button("重试这次查询"));
+    await row("临时齿轮").waitFor();
+    page.off("request", count);
+    assert.equal(writes,1);
+    await page.getByText("已新增记录", { exact: true }).waitFor();
+    await click(panel.locator("summary"));
+    await click(button("核对所有保存版本",panel));
+    await panel.getByText(/与保存时一致 2 次/).waitFor();
+    await click(button("重读当前值",panel.locator("article").last()));
+    await panel.getByText("库存 · 0", { exact: true }).waitFor();
+    await panel.getByText(/名称 · 临时轴承/).waitFor();
+    await click(panel.locator("summary"));
+    await panel.locator("section").waitFor({ state: "detached" });
+    console.log("PASS 成功新增后的列表断连不复用旧数据，重查仅一次写入，连续两次版本核对及授权零库存重读", width);
+  } else await submit();
   await row("临时齿轮").waitFor();
   console.log("PASS 从当前可见行仅补空白、沿用零和日期、不复制组织、连续写入和 Esc 保护");
   await click(button("修改", row("临时轴承")));
@@ -82,6 +114,15 @@ module.exports = async function entryBrowser({ page, width, button, dialog, clic
   page.off("request", track);
   assert.deepEqual(writes, [{ attributes: { name: "核对后轴承" }, ifUpdatedAt: (await other.json()).data.updatedAt }, "read"]);
   console.log("PASS 对比最新版、无效提交禁用、单项还原、并发三方裁决和差量提交，成功编辑 1 PUT + 1 列表刷新");
+  if (process.env.ADMIN_TEST_SAVES === "1") {
+    await page.getByText("已保存修改",{ exact: true }).waitFor();
+    await click(panel.locator("summary"));
+    await click(button("核对所有保存版本", panel));
+    await panel.getByText(/与保存时一致 2 次，已变化 1 次/).waitFor();
+    assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.ADMIN_TEST_SCREENSHOTS) await panel.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, "saves-" + width + ".png") });
+    await click(panel.locator("summary"));
+  }
   const change = await page.request.put(endpoint, { headers, data: { attributes: { name: "删除前变动" } } });
   assert.equal(change.status(), 200);
   for (const name of ["核对后轴承", "删除前变动", "临时齿轮"]) {
@@ -91,5 +132,14 @@ module.exports = async function entryBrowser({ page, width, button, dialog, clic
     if (name === "核对后轴承") await row("删除前变动").waitFor();
   }
   assert.equal(await page.locator(".common-table__data .el-table__row").count(), 3);
+  if (process.env.ADMIN_TEST_SAVES === "1") {
+    await page.getByText("已删除记录",{ exact: true }).waitFor();
+    await click(panel.locator("summary"));
+    await click(button("核对所有保存版本",panel));
+    await panel.getByText(/不可用 3 次/).waitFor();
+    await click(button("清空本页记录", panel));
+    await panel.waitFor({ state: "detached" });
+    console.log("PASS 修改成功提示正确，同一行可核对两版，真实删除后不区分失效原因，清空仅限本页", width);
+  }
   console.log("PASS 过期删除恢复列表，重新确认后清理两条临时行");
 };

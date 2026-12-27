@@ -906,6 +906,27 @@ async function verifyViews(admin, other, page, company, route) {
   const username = `reader-${crypto.randomUUID()}`;
   const account = await new Parse.User().signUp({ company, username, password, role: await new Parse.Query("Role").get(role.data.objectId, master) }, master);
   const reader = await login(username, password);
+  if (process.env.ADMIN_TEST_SAVES === "1") {
+    const className = "PublishRegression";
+    const result = await api(reader,"/api/data/query",{ method: "POST", body: { className, limit: 1 } });
+    const { objectId: id, updatedAt: version } = result.data.data[0];
+    const saved = { id, version };
+    /** @param {object} user 合成身份。 @param {object} [extra] 额外字段。 @param {boolean} [csrf] 是否使用令牌。 @returns {Promise<object>} 真实核对响应。 */
+    const verify = (user,extra = {},csrf = true) => api(user,"/api/records", { method:"POST", csrf,
+      body: { action:"savedRows", className, rows:[saved], ...extra } });
+    assert.equal((await verify({})).status,401);
+    assert.equal((await verify(reader,{},false)).status,403);
+    assert.equal((await verify(other)).status,404);
+    for (const extra of [{ keys:["company"] }, { keys:["password"] }, { rows:[] }, { rows:Array(21).fill(saved) },
+      { rows:[{ id,version:0 }] }, { rows:[{ id,version,role:"admin" }] }, { companyId:"not-accepted" }, { rows:[saved,saved], keys:["amount"] }]) {
+      assert.equal((await verify(reader,extra)).status,400);
+    }
+    const mixed = await verify(reader,{ rows:[saved,{id,version:new Date(0).toISOString()},{id:"missing",version}] });
+    assert.deepEqual(mixed.data,{ states:["same","changed","unavailable"] });
+    assert.deepEqual((await verify(reader,{ rows:[{id:"missing",version}],keys:["amount"] })).data,{states:["unavailable"]});
+    assert.equal((await verify(reader,{ keys:["amount"] })).data.values.length,1);
+    console.log("PASS 保存复核只读与跨企、CSRF、顺序、重复标识、未知列、不可用及超限，批量仅返回状态");
+  }
   if (process.env.ADMIN_TEST_FORM_RULES === "1") await require("./form-quality-check").check({ api, admin, reader, other });
   if (process.env.ADMIN_TEST_PRESETS === "1") await require("./preset-browser").verify({ api, admin, reader, other, company });
   if (process.env.ADMIN_TEST_MONITOR === "1") await require("./monitoring-check").apiCheck({ api, admin, reader, other, view, company });
