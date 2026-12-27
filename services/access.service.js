@@ -144,26 +144,143 @@ async function certify(auth, body) {
   return row;
 }
 
+/** @param {unknown} page 从 1 开始的页号。 @returns {number} 每次 20 条，越界报 400。 */
+function offset(page = 1) {
+  if (!Number.isSafeInteger(page) || page < 1 || page > 10000) throw badRequest("请核对页数");
+  return (page - 1) * 20;
+}
+
+/**
+ * @param {object} auth 当前企业管理员。 @param {object} body 名称片段或 #成员标识、页号。
+ * @returns {Promise<object>} 先过滤不可办理账号再分页。服务端指定本企业，只返回标识与姓名。角色异常过多拒绝猜测。
+ */
+async function directory(auth, body) {
+  if (!auth.isAdmin) throw forbidden();
+  const { term = "" } = body;
+  if (typeof term !== "string" || term.length > 65 || /[\x00-\x1f\x7f]/.test(term)) throw badRequest("请缩短成员搜索条件");
+  const skip = offset(body.page);
+  const roles = await tenant(auth, "Role").equalTo("systemKey", "system.administrator").select("objectId").limit(101).find(master);
+  if (roles.length > 100) throw badRequest("管理员岗位异常，请核对配置");
+  const admins = (auth.company.get("admin") || []).map(objectId).filter(Boolean);
+  const q = Parse.Query.or(new Parse.Query("_User").doesNotExist("frozenUntil"),
+    new Parse.Query("_User").lessThanOrEqualTo("frozenUntil", new Date()))
+    .equalTo("company", pointer("Company", auth.companyId)).notEqualTo("isDelete", true);
+  if (roles.length) q.notContainedIn("role", roles);
+  if (admins.length) q.notContainedIn("objectId", admins);
+  const key = term.trim();
+  if (key.startsWith("#")) q.equalTo("objectId", identifier(key.slice(1)));
+  else if (key) q.contains("name", key);
+  const records = await q.select("name").ascending("name", "objectId").limit(21).skip(skip).find(master);
+  return { more: records.length > 20, people: records.slice(0, 20).map((user) =>
+    ({ id: user.id, name: String(user.get("name") || "成员").slice(0, 60) })) };
+}
+
+/** @param {object} auth 当前企业管理员。 @returns {Promise<object>} 一次查询生成待处理分布，七天从各申请当前办理阶段开始。到期按每人每页最新复查，不写权限。 */
+async function backlog(auth) {
+  const [summary] = await read(`WITH latest AS (
+    SELECT DISTINCT ON (person,page_id) due_at,decision FROM admin_workspace.certification
+    WHERE company_id=$1 ORDER BY person,page_id,created_at DESC,id)
+    SELECT * FROM (
+      SELECT count(*) FILTER(WHERE state='open')::int AS open,
+        count(*) FILTER(WHERE state='accepted')::int AS accepted,
+        count(*) FILTER(WHERE COALESCE(decided_at,created_at)<=now()-interval '168 hours')::int AS stale
+      FROM admin_workspace.access_case WHERE company_id=$1 AND state IN ('open','accepted')
+    ) cases CROSS JOIN (
+      SELECT count(*) FILTER(WHERE due_at<=now())::int AS due,
+        count(*) FILTER(WHERE due_at>now() AND due_at<=now()+interval '168 hours')::int AS soon,
+        count(*) FILTER(WHERE decision='adjust')::int AS adjust FROM latest
+    ) certificates`, [auth.companyId]);
+  return summary;
+}
+
+/**
+ * @param {object} auth 企业管理员。 @param {object} body 成员标识、页面标识和页号。
+ * @returns {Promise<object>} 依原始时间合并申请、批准/拒绝、核验/停止/撤回及复查登记，保留历史目标类名，不复制业务行或授权快照。
+ */
+async function timeline(auth, body) {
+  const args = [auth.companyId, identifier(body.person), identifier(body.pageId), offset(body.page)];
+  const rows = await read(`WITH cases AS (
+    SELECT * FROM admin_workspace.access_case WHERE company_id=$1 AND person=$2 AND page_id=$3
+  ), events AS (
+    SELECT id,created_at AS at,0 AS step,class_name,capability,requested,'submitted' AS event,person AS actor,reason AS note FROM cases
+    UNION ALL SELECT id,decided_at,1,class_name,capability,requested,
+      CASE WHEN state='denied' THEN 'denied' ELSE 'accepted' END,reviewer,decision FROM cases WHERE decided_at IS NOT NULL
+    UNION ALL SELECT id,finished_at,2,class_name,capability,requested,state,COALESCE(verified_by,person),final_note
+      FROM cases WHERE finished_at IS NOT NULL
+    UNION ALL SELECT id,created_at,3,class_name,NULL,NULL,decision,reviewer,reason
+      FROM admin_workspace.certification WHERE company_id=$1 AND person=$2 AND page_id=$3
+  ) SELECT * FROM events ORDER BY at DESC,step DESC,id LIMIT 21 OFFSET $4`, args);
+  return { more: rows.length > 20, items: rows.slice(0, 20) };
+}
+
+/**
+ * @param {object} body 本企业或本人筛选。 @param {unknown[]} args SQL 参数。 @param {boolean} cases 是否申请。
+ * @returns {string} 只拼接固定字段和参数下标，禁止由客户端指定任意 SQL 字段或企业。
+ */
+function conditions(body, args, cases) {
+  let extra = "";
+  if (body.person !== undefined) extra += " AND person=$" + args.push(identifier(body.person));
+  if (body.className !== undefined) {
+    if (typeof body.className !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,127}$/.test(body.className)) throw badRequest("请输入完整业务表标识");
+    extra += " AND class_name=$" + args.push(body.className);
+  }
+  if (body.capability !== undefined) {
+    if (!cases || !["insert", "edit", "remove"].includes(body.capability)) throw badRequest("请选择有效操作权");
+    extra += " AND capability=$" + args.push(body.capability);
+  }
+  if (body.requested !== undefined) {
+    if (!cases || typeof body.requested !== "boolean") throw badRequest("请选择申请方向");
+    extra += " AND requested=$" + args.push(body.requested);
+  }
+  return extra;
+}
+
+/**
+ * @param {object} auth 已核验企业管理员。 @param {string} id 复查单标识。
+ * @returns {Promise<object>} 比较本企业同人同页紧邻的两次登记，不使用当前权限替代历史。无上次登记返回空，缺单报 404。
+ */
+async function previous(auth, id) {
+  if (typeof id !== "string" || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw badRequest("无效复查编号");
+  const [pair] = await read(`SELECT c.captured AS latest,c.decision,old.captured AS earlier,old.created_at,old.decision AS prior
+    FROM admin_workspace.certification c LEFT JOIN LATERAL (
+      SELECT captured,created_at,decision FROM admin_workspace.certification p
+      WHERE p.company_id=c.company_id AND p.person=c.person AND p.page_id=c.page_id
+        AND (p.created_at<c.created_at OR (p.created_at=c.created_at AND p.id>c.id))
+      ORDER BY p.created_at DESC,p.id LIMIT 1
+    ) old ON true WHERE c.company_id=$1 AND c.id=$2`, [auth.companyId, id]);
+  if (!pair) throw notFound();
+  const { earlier, latest } = pair;
+  if (!earlier) return { previous: null };
+  return { previous: { at: pair.created_at, from: pair.prior, to: pair.decision,
+    role: earlier.roleId !== latest.roleId, target: earlier.className !== latest.className,
+    scope: !isDeepStrictEqual(earlier.areas, latest.areas),
+    gained: latest.actions.filter((op) => !earlier.actions.includes(op)),
+    lost: earlier.actions.filter((op) => !latest.actions.includes(op)) } };
+}
+
 /** @param {object} auth 当前会话。 @param {object} body 页码与筛选类型。 @returns {Promise<object>} 企业或个人申请，管理员按到期时间检查每人每页最新结论。 */
 async function list(auth, body) {
   const { page = 1, filter = "all" } = body;
-  if (!Number.isSafeInteger(page) || page < 1 || page > 10000) throw badRequest("请核对页数");
-  const args = [auth.companyId, (page - 1) * 20];
+  const args = [auth.companyId, offset(page)];
   let sql;
   if (body.action === "cases") {
-    if (!["all", "open", "accepted", "verified", "denied", "cancelled", "stopped"].includes(filter)) throw badRequest("请核对筛选条件");
+    if (!["all", "stale", "open", "accepted", "verified", "denied", "cancelled", "stopped"].includes(filter)) throw badRequest("请核对筛选条件");
     sql = "SELECT * FROM admin_workspace.access_case WHERE company_id=$1";
     if (!auth.isAdmin) sql += " AND person=$" + args.push(auth.userId);
-    if (filter !== "all") sql += " AND state=$" + args.push(filter);
+    sql += conditions(body, args, true);
+    if (filter === "stale") sql += " AND state IN ('open','accepted') AND COALESCE(decided_at,created_at)<=now()-interval '168 hours'";
+    else if (filter !== "all") sql += " AND state=$" + args.push(filter);
     sql += " ORDER BY created_at DESC,id";
   } else {
     if (!auth.isAdmin) throw forbidden();
-    if (!["all", "due", "adjust", "history"].includes(filter)) throw badRequest("请核对筛选条件");
+    if (!["all", "due", "soon", "adjust", "history"].includes(filter)) throw badRequest("请核对筛选条件");
     sql = `WITH records AS (
       SELECT *,row_number() OVER(PARTITION BY person,page_id ORDER BY created_at DESC,id) AS version_rank
       FROM admin_workspace.certification WHERE company_id=$1)
-      SELECT *,due_at<=now() AS due FROM records`;
-    if (filter !== "history") sql += " WHERE version_rank=1";
+      SELECT *,due_at<=now() AS due FROM records WHERE true`;
+    sql += conditions(body, args, false);
+    if (filter !== "history") sql += " AND version_rank=1";
+    if (filter === "soon") sql += " AND due_at>now() AND due_at<=now()+interval '168 hours'";
     if (filter === "due") sql += " AND due_at<=now()";
     if (filter === "adjust") sql += " AND decision='adjust'";
     sql += filter === "history" ? " ORDER BY created_at DESC,id" : " ORDER BY due_at,id";
@@ -226,6 +343,10 @@ async function access(auth, body) {
   if (["cases", "certificates"].includes(action)) return list(auth, body);
   if (["accepted", "verified", "denied", "cancelled", "stopped"].includes(action)) return transition(auth, body);
   if (!auth.isAdmin) throw forbidden();
+  if (action === "previous") return previous(auth, body.id);
+  if (action === "directory") return directory(auth, body);
+  if (action === "backlog") return backlog(auth);
+  if (action === "timeline") return timeline(auth, body);
   if (action === "people") {
     const people = await tenant(auth, "_User").notEqualTo("isDelete", true).select("name", "role.systemKey")
       .include("role").ascending("name").limit(501).find(master);
