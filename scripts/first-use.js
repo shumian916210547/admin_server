@@ -75,6 +75,42 @@ module.exports = async function firstUse(browser) {
     await dialog().waitFor({ state: "hidden" });
     await page.locator("h1").first().waitFor();
   }
+  /**
+   * 验证草稿失败恢复、下载与回读、撤销和预检只读性，不提交业务变更。
+   * @returns {Promise<void>} 测试完成时保留模板，后续用物料模板替换。
+   */
+  async function checkBlueprint() {
+    await click(button("服务工单", dialog()));
+    const waitFile = page.waitForEvent("download");
+    await click(button("下载草稿", dialog()));
+    const file = await waitFile;
+    const json = await fs.readFile(await file.path(), "utf8");
+    assert.equal(JSON.parse(json).fields.length, 4);
+    assert(!/ServiceTicket|company|password/i.test(json));
+    await click(button("客户跟进", dialog()));
+    await click(button("导入与复用", dialog()));
+    await dialog().locator('input[type="file"]').setInputFiles({ name: "sample.json", mimeType: "application/json", buffer: Buffer.from(json) });
+    await dialog().locator(".draft__sample").getByText("工单主题", { exact: true }).waitFor();
+    await click(button("撤销替换", dialog()));
+    await dialog().locator(".draft__sample").getByText("客户简称", { exact: true }).waitFor();
+    await click(button("导入与复用", dialog()));
+    await fill(dialog().locator("textarea"), "sample\t单号\t文本\nsample\t数量\t数字");
+    await click(button("导入字段", dialog()));
+    await click(button("预检草稿", dialog()));
+    await dialog().getByText(/字段标识重复/).waitFor();
+    assert(await button("确认", dialog()).isDisabled());
+    await fill(dialog().locator(".draft__field").nth(1).locator("input").first(), "qty");
+    await click(button("预检草稿", dialog()));
+    await dialog().getByText(/预检通过/).waitFor();
+    await fill(dialog().getByPlaceholder("请输入表格名称"), "Company");
+    assert(await button("确认", dialog()).isDisabled());
+    await click(button("预检草稿", dialog()));
+    await dialog().getByText(/非平台表名/).waitFor();
+    await click(button("取消", dialog()));
+    await dialog().waitFor({ state: "hidden" });
+    assert.equal(await page.locator(".schema-page__table").getByText("客户跟进", { exact: true }).count(), 0);
+    console.log("PASS 模板、导入导出、撤销、重复键、保留名、修改失效和取消");
+  }
   try {
     await login(process.env.INITIAL_ADMIN_USERNAME, process.env.INITIAL_ADMIN_PASSWORD);
     measure("管理员登录");
@@ -85,26 +121,56 @@ module.exports = async function firstUse(browser) {
     measure("建立组织");
     await navigate("/system/table");
     await click(button("新建"));
-    await fill(dialog().getByPlaceholder("请输入表格名称"), "MaterialLedger");
-    await fill(dialog().getByPlaceholder("请输入表格别名"), "物料台账");
-    await click(field("生成路由").locator(".el-switch"));
-    await submit();
-    const row = page.locator(".schema-page__table .el-table__row").filter({ hasText: "MaterialLedger" }).first();
-    await row.waitFor();
-    measure("建立表与生成路由");
-    for (const [key, name, type, editor] of [
-      ["name", "名称", "字符串", "单行输入框"], ["status", "状态", "字符串", "单行输入框"],
-      ["stock", "库存", "数字", "数字输入框"], ["updatedOn", "更新日期", "日期", "日期选择"],
-    ]) {
-      await click(button("新建字段", row));
-      await fill(dialog().getByPlaceholder("请输入字段名称"), key);
-      await pick("字段类型", type);
-      await fill(dialog().getByPlaceholder("请输入中文字段名称"), name);
-      await pick("编辑组件", editor);
-      await click(field("筛选字段").locator(".el-switch"));
-      await click(field("表格展示").locator(".el-switch"));
+    if (process.env.ADMIN_TEST_DRAFT === "1") {
+      await checkBlueprint();
+      await click(button("新建"));
+    }
+    if (process.env.ADMIN_TEST_STARTER === "1") {
+      await click(button("物料台账", dialog()));
+      await click(button("预检草稿", dialog()));
+      await dialog().getByText(/预检通过/).waitFor();
+      assert(await dialog().evaluate((element) => element.scrollWidth <= element.clientWidth + 2));
+      if (process.env.ADMIN_TEST_SCREENSHOTS) await dialog().screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, `draft-${width}.png`) });
       await submit();
-      measure("配置" + name);
+      await page.locator(".schema-page__table .el-table__row").filter({ hasText: "MaterialLedger" }).first().waitFor();
+      measure("模板建表与生成路由");
+    } else {
+      await fill(dialog().getByPlaceholder("请输入表格名称"), "MaterialLedger");
+      await fill(dialog().getByPlaceholder("请输入表格别名"), "物料台账");
+      await click(field("生成路由").locator(".el-switch"));
+      await submit();
+      const row = page.locator(".schema-page__table .el-table__row").filter({ hasText: "MaterialLedger" }).first();
+      await row.waitFor();
+      measure("建立表与生成路由");
+      for (const [key, name, type, editor] of [
+        ["name", "名称", "字符串", "单行输入框"], ["status", "状态", "字符串", "单行输入框"],
+        ["stock", "库存", "数字", "数字输入框"], ["updatedOn", "更新日期", "日期", "日期选择"],
+      ]) {
+        await click(button("新建字段", row));
+        await fill(dialog().getByPlaceholder("请输入字段名称"), key);
+        await pick("字段类型", type);
+        await fill(dialog().getByPlaceholder("请输入中文字段名称"), name);
+        await pick("编辑组件", editor);
+        await click(field("筛选字段").locator(".el-switch"));
+        await click(field("表格展示").locator(".el-switch"));
+        await submit();
+        measure("配置" + name);
+      }
+    }
+    if (process.env.ADMIN_TEST_DRAFT === "1") {
+      await click(button("新建"));
+      await click(button("导入与复用", dialog()));
+      await click(dialog().locator(".draft__source"));
+      await click(page.getByRole("option", { name: "物料台账", exact: true }));
+      await click(button("复制结构", dialog()));
+      assert.equal(await dialog().locator(".draft__field").count(), 4);
+      await fill(dialog().getByPlaceholder("请输入表格名称"), "MaterialLedger");
+      await fill(dialog().getByPlaceholder("请输入表格别名"), "复制台账");
+      await click(button("预检草稿", dialog()));
+      await dialog().getByText(/表名不可用/).waitFor();
+      await click(button("取消", dialog()));
+      await dialog().waitFor({ state: "hidden" });
+      console.log("PASS 已有表复制排除系统及组织字段，重名检查且不改写原表");
     }
     await navigate("/system/module");
     await click(button("新建"));
@@ -195,6 +261,12 @@ module.exports = async function firstUse(browser) {
     assert.equal((await view.json()).data.items.length, 1);
     const csrf = await page.evaluate(() => sessionStorage.getItem("shumian_admin_csrf"));
     assert(csrf);
+    if (process.env.ADMIN_TEST_STARTER === "1") {
+      const check = await page.request.post(origin + "/api/schema/preflight", {
+        headers: { Origin: origin, "X-CSRF-Token": csrf }, data: { className: "MaterialLedger" },
+      });
+      assert.equal(check.status(), 403);
+    }
     const denied = await page.request.post(origin + "/api/data/MaterialLedger", {
       headers: { Origin: origin, "X-CSRF-Token": csrf }, data: { attributes: { name: "拒绝写入" } },
     });

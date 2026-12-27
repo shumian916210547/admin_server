@@ -254,3 +254,5 @@ npm run test:collab-browser
 `GET /api/account/desk` 返回当前登录用户可见的页面标识、固定入口、待办和最近访问。版本化 POST 必须通过 CSRF 并重查当前企业、页面与岗位。使用与个人视图相同的工作区迁移。真实验证可执行 `ADMIN_TEST_DESK=1 ADMIN_TEST_VIEWS=1 npm run test:integration`。见 [工作台说明](docs/SYSTEM_USAGE.md)。
 
 [物料台账首次使用指南与验收基线](docs/MATERIAL_QUICKSTART.md) 从空白测试企业走到只读账号的私有视图和跨浏览器 CSV。
+
+管理员可使用 `POST /api/schema/preflight` 检查不超过 32 个标量字段的草稿。需会话和 CSRF，仅读取元数据，最终建表仍独立鉴权。`ADMIN_TEST_FIRST_USE=1 ADMIN_TEST_STARTER=1 ADMIN_TEST_DRAFT=1 npm run test:integration` 验证完整向导与真实业务流程。

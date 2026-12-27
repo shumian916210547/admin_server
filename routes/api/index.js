@@ -49,6 +49,7 @@ const {
   updateRecord,
   deleteRecord,
   createSchema,
+  inspectDraft,
   updateSchema,
   removeSchema,
   listSchemaDefinitions,
@@ -998,6 +999,16 @@ router.get(
     res.json({ data: definitions, requestId: req.requestId });
   })
 );
+
+/**
+ * 在显式建表前检查管理员草稿。不持久化、不出具可绕过授权的令牌。
+ * @param {import("express").Request} req 认证及 CSRF 已通过，body 包含类名、别名、路由开关、组织开关和字段列表。
+ * @param {import("express").Response} res 返回问题与摘要，越权和格式错误交统一处理。
+ * @returns {Promise<void>} 无 Schema 写入。
+ */
+router.post("/schema/preflight", csrfGuard, asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store").json({ data: await inspectDraft(req.auth, req.body), requestId: req.requestId });
+}));
 
 router.post(
   "/schema",
