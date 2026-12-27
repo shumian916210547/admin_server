@@ -493,7 +493,7 @@ async function getOrganizationOverview(auth) {
  * 分页读取当前 Company 的成员配置。成员列表不复用组织概览的全量加载，避免大型企业因浏览器内存或
  * 服务端配置上限无法维护第 10,001 名及之后的员工。
  * @param {{companyId: string, isAdmin?: boolean}} auth authenticate 中间件提供的可信认证上下文。
- * @param {{page?:unknown,pageSize?:unknown,keyword?:unknown,organizationId?:unknown,includeDescendants?:unknown,category?:unknown,searchBy?:unknown}} [input] URL 筛选，复核模式还可指定分类与姓名检索。
+ * @param {{page?:unknown,pageSize?:unknown,keyword?:unknown,organizationId?:unknown,includeDescendants?:unknown,category?:unknown,searchBy?:unknown,match?:unknown,state?:unknown,roleId?:unknown,scopeId?:unknown}} [input] URL 筛选，成员页支持岗位和显式授权组织交集。
  * @param {boolean} [review=false] 由路由固定。复核模式仅返回最小化列表和同范围分类计数。
  * @returns {Promise<{members: Array<Record<string, unknown>>, count: number, page: number, pageSize: number}>} 当前页成员 DTO 与总数。
  * @throws {import("../lib/http-error").HttpError} 非系统管理员、页码或检索词无效时抛出 400/403。
@@ -512,8 +512,17 @@ async function listOrganizationMembers(auth, input = {}, review = false) {
     ? await resolveOrganizationFilterIds(auth, organizationId, includeDescendants)
     : [];
   const category = review ? input.category ?? "all" : "all";
-  const searchBy = review ? input.searchBy ?? "username" : "username";
-  if (!["username", "name"].includes(searchBy)) throw badRequest("复核检索项无效");
+  const searchBy = input.searchBy ?? "username";
+  if (!["username", "name"].includes(searchBy)) throw badRequest("成员检索项无效");
+  const match = review ? "contains" : input.match ?? "contains";
+  const state = review ? "all" : input.state ?? "all";
+  if (!["contains", "exact"].includes(match) || !["all", "enabled", "disabled", "delegates", "missingRole"].includes(state)) {
+    throw badRequest("成员筛选条件无效");
+  }
+  const role = review ? null : await validateRolePointer(auth, input.roleId);
+  const scopeId = review ? null : normalizeObjectId(input.scopeId, "显式授权组织", false);
+  if (scopeId) await getTenantOrganization(auth, scopeId);
+  if (state === "missingRole" && role) throw badRequest("已指定岗位，不能同时查找未设岗位的成员");
   // 各组独立计数，可重叠，普通成员页不产生额外计数请求。
   const categories = ["all", "disabled", "delegates", "missingRole"];
   if (!categories.includes(category)) throw badRequest("复核分类无效");
@@ -527,7 +536,14 @@ async function listOrganizationMembers(auth, input = {}, review = false) {
   function memberQuery(kind, field) {
     const query = new Parse.Query(Parse.User);
     query.equalTo("company", pointer("Company", auth.companyId));
-    if (keyword) query.contains(searchBy, keyword);
+    if (keyword && match === "exact") query.equalTo(searchBy, keyword);
+    else if (keyword) query.contains(searchBy, keyword);
+    if (role) query.equalTo("role", role);
+    if (scopeId) query.containedIn("organizationScopes", [pointer(ORGANIZATION_CLASS, scopeId)]);
+    if (state === "enabled") query.notEqualTo("isDelete", true);
+    if (state === "disabled") query.equalTo("isDelete", true);
+    if (state === "delegates") query.equalTo("organizationAdmin", true);
+    if (state === "missingRole") query.doesNotExist("role");
     if (field) query.containedIn(field, organizationIds.map((id) => pointer(ORGANIZATION_CLASS, id)));
     if (kind === "disabled") query.equalTo("isDelete", true);
     if (kind === "delegates") query.equalTo("organizationAdmin", true);
@@ -571,6 +587,7 @@ async function listOrganizationMembers(auth, input = {}, review = false) {
   }
   return {
     members: records.map(memberDto),
+    applied: { searchBy, match, state, roleId: pointerId(role) || "", scopeId: scopeId || "" },
     count,
     page,
     pageSize,
