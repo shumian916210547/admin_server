@@ -36,9 +36,11 @@ module.exports = async function ackBrowser({ page, width, click, fill, button, d
     await fill(field(label).locator("input"), value);
   }
   await press("Tab");
-  let writes = 0, committed, code;
+  const authInterruption = process.env.ADMIN_TEST_AUTH_ACK === "1";
+  let writes = 0, committed, code, recovered = 0;
   /** @param {object} request 浏览器请求。 @returns {void} 仅统计该表新增。 */
   function observe(request) {
+    if (request.method() === "GET" && request.url().endsWith("/api/auth/session")) recovered++;
     if (request.method() === "POST" && request.url().endsWith("/api/data/MaterialLedger")) writes++;
   }
   page.on("request", observe);
@@ -48,7 +50,8 @@ module.exports = async function ackBrowser({ page, width, click, fill, button, d
       code = response.status();
       committed = (await response.json()).data;
     } finally {
-      await route.abort("failed");
+      if (authInterruption) await route.fulfill({status:401,json:{error:{message:"模拟上游认证中断"}}});
+      else await route.abort("failed");
     }
   }, { times: 1 });
   await click(button("确认", dialog()));
@@ -99,5 +102,10 @@ module.exports = async function ackBrowser({ page, width, click, fill, button, d
   assert.equal(writes, 1);
   assert.equal(await existing.count(), 0);
   page.off("request", observe);
+  if (authInterruption) {
+    assert.equal(recovered,1);
+    console.log("PASS 真实 201 后模拟上游 401，单次会话恢复未重发，保留草稿，原筛选原标识仅一行", width);
+    return;
+  }
   console.log("PASS 真实 201 后丢失写入响应，保留输入与后续草稿，重查同筛选同 ID 一行，未记已确认历史，仅一次新增", width);
 };

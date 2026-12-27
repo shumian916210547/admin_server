@@ -1982,6 +1982,8 @@ async function main() {
     logger.info = logger.warn = logger.error = () => {};
     parseServer = require("../services/parse-runtime").createParseServer();
     await parseServer.start();
+    assert.equal(parseServer.config.enableLiveQueryClassLevelPermissionRoles, false);
+    console.log("PASS 已启动的 Parse 实例不凭角色类权限开放订阅");
     const internal = express();
     internal.use("/parse", parseServer.app);
     parseServer.server = http.createServer(internal);

@@ -514,3 +514,10 @@ HLS 库仅在打开实时或设备回放流时加载。首次开流依赖静态�
 参数仅在当前窗口计算，复验不发送期初或实结，明确下载的 CSV 包含核对参数及结果，按敏感文件保管。切换计算列、离开流水模式或关闭核对时清空输入。没有入账、通知或自动修正。无需数据库迁移，回退 Web 移除入口。用 ADMIN_TEST_QUERY=1 ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_LEDGER=1 运行隔离集成场景。
 
 产品参考为 2026-12-27 PST 查阅的 [ERPNext Stock Ledger Report](https://docs.frappe.io/erpnext/stock-ledger)，其库存收发及原单回溯可作为操作路径参考。这里仅提供已有业务表的有界核对，不承担库存计价、凭证过账或总账职责。
+
+
+## 恢复会话时的提交保护
+
+2026-12-27 PST。遇到 401，API 客户端仍使用单次并发会话检查。成功恢复同一会话后只对 GET、HEAD、OPTIONS 自动重试一次，其他方法即使是用于查询的 POST 也需要用户重新发起。新增业务行如遇此情况，保留输入并先核对原列表。其他操作请先查看当前状态，再明确决定是否重做。这里没有提供数据库幂等或全局去重。新登录或退出会使旧恢复失效，避免迟到的恢复结果重新写入身份。原会话令牌与恢复结果不一致时清理旧上下文并重新走认证。
+
+服务端固定 Parse 的 enableLiveQueryClassLevelPermissionRoles 为 false，维持当前版本不因角色类权限批准订阅的既有边界。没有开启订阅服务，不改变正常 REST 或对象 ACL，也不屏蔽其他警告。没有迁移。回滚到旧 Web 将恢复此前对写请求的自动重试行为。隔离验收在 ADMIN_TEST_FIRST_USE=1、ADMIN_TEST_STARTER=1、ADMIN_TEST_SPLIT=1 和 ADMIN_TEST_ACK=1 上加 ADMIN_TEST_AUTH_ACK=1，向浏览器模拟真实新增完成后的上游 401。它是故障注入，服务端实际返回的是 201。
