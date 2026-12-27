@@ -1211,15 +1211,41 @@ async function verifyViews(admin, other, page, company, route) {
     assert.equal(first.text, post.text);
     assert.equal((await send(other, "discussion", post)).status, 404);
     assert.equal((await send(reader, "resolve", { ...post, revision: 1 })).status, 403);
-    assert.equal((await send(admin, "post", { ...post, text: "跟进中", revision: 1 })).status, 200);
+    const batch = { ids: [rowId, "missing"], policy: 1 };
+    assert.equal((await send(admin, "digest", batch, false)).status, 403);
+    assert.equal((await send(other, "digest", batch)).status, 404);
+    for (const ids of [[], [rowId, rowId], Array.from({ length: 101 }, (_, i) => "row" + i), [{}]]) {
+      assert.equal((await send(admin, "digest", { ...batch, ids })).status, 400);
+    }
+    const answer = { ...post, text: "跟进中", revision: 1, replyTo: first.id };
+    assert.equal((await send(admin, "post", { ...answer, replyTo: "missing" })).status, 404);
+    const marks = await Promise.all([send(admin, "readThread", answer), send(admin, "readThread", answer)]);
+    assert.deepEqual(marks.map((item) => item.status).sort(), [200, 409]);
+    assert.equal((await send(admin, "digest", batch)).data.entries[0].read, true);
+    assert.equal((await send(admin, "post", answer)).status, 200);
+    assert.equal((await send(admin, "readThread", answer)).status, 409);
+    const digest = (await send(reader, "digest", batch)).data.entries;
+    assert.equal(digest.length, 1);
+    assert.equal(digest[0].replied, true);
+    assert.equal(digest[0].joined, true);
+    assert.equal(digest[0].count, 2);
+    assert(!JSON.stringify(digest).includes(post.text));
+    assert(!JSON.stringify(digest).includes(first.author));
+    assert.equal((await send(admin, "discussion", post)).data.read, false);
+    assert.equal((await send(admin, "digest", batch)).data.entries[0].replied, false);
+    console.log("PASS 讨论摘要只含可见行且无正文和作者，跨企、CSRF、重复和超 100 行拒绝，同版已读竞争只成功一次，新版本重开未读，定向回复仅提示原作者");
     const reply = (await send(reader, "discussion", post)).data.posts[1];
+    assert.equal(reply.replyTo, first.id);
     assert.equal((await send(reader, "redact", { ...post, id: reply.id, revision: 2 })).status, 403);
     assert.equal((await send(admin, "resolve", { ...post, revision: 2 })).status, 200);
     assert.equal((await send(reader, "post", { ...post, revision: 3 })).status, 403);
     assert.equal((await send(reader, "redact", { ...post, id: first.id, revision: 3 })).status, 200);
     assert(!JSON.stringify((await send(admin, "discussion", post)).data).includes(post.text));
     assert.equal((await send(admin, "reopen", { ...post, revision: 4 })).status, 200);
+    assert.equal((await send(admin, "post", { ...answer, revision: 5 })).status, 404);
+    assert.equal((await send(admin, "digest", batch)).data.entries[0].count, 1);
     assert.equal((await send(admin, "toggle", { revision: 1, enabled: false })).status, 200);
+    assert.equal((await send(admin, "digest", batch)).status, 403);
     assert.equal((await send(reader, "discussion", post)).status, 403);
     console.log("PASS 私人分组、版本变化与重新核对、列限制、跨企、CSRF、讨论开关与并发、代撤拒绝、结清重开、撤回无原文");
     // 临时实例中透传 Parse 的真实 count 调用。确认入口参数无法抑制正常总数，且按行回查不再额外统计。
@@ -1302,7 +1328,13 @@ async function verifyViews(admin, other, page, company, route) {
     const ref = (await send(admin, "folder", item)).data.entries[0];
     const privateNote = { ...item, id: ref.id, note: "甲组跟进", due: "2027-05-02", revision: 1 };
     assert.equal((await send(admin, "plan", privateNote)).status, 200);
+    const scopedBatch = { ...item, ids: [row.id] };
+    assert.equal((await send(admin, "digest", scopedBatch)).data.entries[0].stale, false);
+    await row.save({ name: "原组织更新" }, master);
+    assert.equal((await send(admin, "digest", scopedBatch)).data.entries[0].stale, true);
     await row.save({ organization: areas[1] }, master);
+    assert.deepEqual((await send(admin, "digest", scopedBatch)).data.entries, []);
+    console.log("PASS 变更后无人跟进的讨论可识别，转组织后连可见管理员也查不到上一组织摘要");
     assert.equal((await send(admin, "plan", { ...privateNote, revision: 2 })).status, 404);
     assert.equal((await send(admin, "discussion", item)).data.posts.length, 0);
     const hidden = (await send(admin, "folder", item)).data.entries[0];
@@ -1343,7 +1375,7 @@ async function verifyViews(admin, other, page, company, route) {
   account.unset("role");
   await account.save(null, master);
   if (process.env.ADMIN_TEST_RECORDS === "1") {
-    for (const action of ["folder", "policy", "discussion", "plan", "capture", "clean", "regroup"]) {
+    for (const action of ["folder", "policy", "discussion", "plan", "capture", "clean", "regroup", "digest"]) {
       assert.equal((await api(reader, "/api/records", { method: "POST", body: { action, className: "PublishRegression" } })).status, 403);
     }
     console.log("PASS 撤岗后原会话不能再读记录夹和讨论");
