@@ -268,6 +268,7 @@ async function verifyMemberReview(admin, foreign, page) {
     await new Parse.User().signUp({
       company, username: `${prefix}-${index}`, password, name: ["复核甲", "复核乙", "复核丙"][index],
       organization: index === 0 ? rootOrg : subOrg, organizationIds: index === 0 ? [rootOrg, subOrg] : [subOrg],
+      organizationScopes: [index === 0 ? rootOrg : subOrg],
       organizationAdmin: index === 1, isDelete: index === 2, ...(index === 0 ? { role } : {}),
     }, master);
   }
@@ -308,7 +309,7 @@ async function verifyMemberReview(admin, foreign, page) {
   await dialog.getByText("复核丙", { exact: true }).waitFor();
   assert.equal(await dialog.locator(".member-review__list li").count(), 1);
   await dialog.locator(".el-select__wrapper").click();
-  await page.getByRole("option", { name: "姓名" }).click();
+  await page.locator(".el-select-dropdown:visible").getByRole("option", { name: "姓名", exact: true }).click();
   await dialog.getByPlaceholder("输入复核关键词").fill("复核乙");
   await dialog.getByRole("button", { name: "检索", exact: true }).click();
   await dialog.getByRole("button", { name: /全部\s*1/ }).waitFor();
@@ -321,6 +322,7 @@ async function verifyMemberReview(admin, foreign, page) {
   await dialog.waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 1440, height: 1000 });
   console.log("PASS 真实成员页面选择组织、分类下钻、姓名检索和窄屏重置");
+  await require("./member-directory-browser")({ admin, foreign, member, page, api, prefix, rootOrg, subOrg, role });
 }
 
 /**

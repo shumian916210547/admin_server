@@ -911,7 +911,7 @@ router.get(
   /**
    * 分页读取当前企业的成员账号与组织授权范围。仅系统管理员可访问，页码、单页数量、账号检索词、
    * organizationId 和 includeDescendants 都由组织服务层规范化，避免客户端绕过租户边界。
-   * @param {import("express").Request} req 已认证请求；query 可包含 page、pageSize、keyword、organizationId 与 includeDescendants。
+   * @param {import("express").Request} req 已认证请求；query 支持 page、pageSize、keyword、organizationId、includeDescendants 以及 searchBy、match、state、roleId、scopeId。
    * @param {import("express").Response} res 返回成员 DTO、总数和当前分页信息。
    * @returns {Promise<void>} 查询成功时返回 200；无系统管理员权限或查询参数非法时返回 403/400。
    */
