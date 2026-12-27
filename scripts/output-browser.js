@@ -27,6 +27,42 @@ async function handover({ page, width, button, dialog, click, fill }) {
     await dialog().waitFor({ state: "hidden" });
     return content;
   }
+  if (process.env.ADMIN_TEST_PICK === "1") {
+    await click(button("导出"));
+    const scope = dialog().getByLabel("交接查找列");
+    const rule = dialog().getByLabel("交接匹配方式");
+    const term = dialog().getByPlaceholder("在勾选的列中查找记录");
+    await scope.selectOption("stock");
+    await rule.selectOption("equal");
+    await fill(term,"0");
+    await dialog().getByText("匹配 1 条").waitFor();
+    await rule.selectOption("filled");
+    await dialog().getByText("匹配 3 条").waitFor();
+    await rule.selectOption("empty");
+    await dialog().getByText("匹配 0 条").waitFor();
+    await scope.selectOption("name");
+    await rule.selectOption("equal");
+    await fill(term,"垫");
+    await dialog().getByText("匹配 0 条").waitFor();
+    await fill(term,"垫片");
+    await click(button("选择全部匹配",dialog()));
+    await dialog().getByText(/已选择 1 条/).waitFor();
+    await click(button("清空行选择",dialog()));
+    await click(button("撤销上次选行",dialog()));
+    await dialog().getByText(/已选择 1 条/).waitFor();
+    await click(dialog().getByText(/交接设置/));
+    await dialog().getByLabel("遮盖name").check();
+    await dialog().getByText("匹配 0 条").waitFor();
+    await dialog().getByText(/已选择 0 条/).waitFor();
+    assert.equal(await button("撤销上次选行",dialog()).count(),0);
+    await fill(term,"****");
+    await dialog().getByText("匹配 3 条").waitFor();
+    assert(await dialog().evaluate(node => node.scrollWidth <= node.clientWidth + 2));
+    if (process.env.ADMIN_TEST_SCREENSHOTS) await dialog().screenshot({path:path.join(process.env.ADMIN_TEST_SCREENSHOTS,"masked-"+width+".png")});
+    await click(button("取消",dialog()));
+    await dialog().waitFor({state:"hidden"});
+    console.log("PASS 指定列整格匹配与缺值筛选保留零、撤销选行、遮盖后原词不命中且旧选择清空",width);
+  }
   await open("json");
   await fill(dialog().getByLabel("stock输出标题"), "可用量");
   await dialog().getByLabel("遮盖name").check();
@@ -76,7 +112,7 @@ async function scale(page, update) {
   if (process.env.ADMIN_TEST_PAGING === "1") {
     // 仅挂起请求发送时点，所有响应来自真实 Parse/BFF，不替换数据。
     const path = "**/api/data/query";
-    const offsets = [];
+    const offsets = [], projections = [];
     let hold;
     /** @returns {{promise: Promise<void>, resolve: Function}} 仅用于本轮请求放行，不依赖运行时 Promise 扩展。 */
     function barrier() {
@@ -89,6 +125,8 @@ async function scale(page, update) {
       const body = route.request().postDataJSON();
       if (body.className === "PublishRegression" && body.limit === 500) {
         offsets.push(body.skip || 0);
+        projections.push({ fields:body.select.slice().sort(), expand:body.includeAll });
+        if (hold) hold.request = route.request();
         if (hold) {
           hold.received.resolve();
           await hold.resume.promise;
@@ -99,14 +137,28 @@ async function scale(page, update) {
     await page.route(path, observe);
     try {
       await form.getByRole("button", { name: "导出", exact: true }).click();
-      for (const mode of ["stop","continue"]) {
+      const lean = process.env.ADMIN_TEST_PICK === "1";
+      for (const mode of (lean ? ["flight","stop","continue"] : ["stop","continue"])) {
         hold = { received: barrier(), resume: barrier() };
-        if (mode === "stop") await panel.getByText("本次查询全部页", { exact: true }).click();
+        if (mode === (lean ? "flight" : "stop")) await panel.getByText("本次查询全部页", { exact: true }).click();
         else await panel.getByRole("button", { name: "重新加载" }).click();
         await page.getByRole("button", { name: "暂停读取" }).waitFor();
         const timer = AbortSignal.timeout(15000);
         await Promise.race([hold.received.promise, new Promise((resolve, reject) =>
           timer.addEventListener("abort", () => reject(new Error("未收到受控分页请求")), { once: true }))]);
+        if (mode === "flight") {
+          const pending = hold.request;
+          const failed = page.waitForEvent("requestfailed",req => req === pending);
+          await panel.getByRole("button",{name:"停止读取"}).click();
+          hold.resume.resolve();
+          hold = null;
+          await panel.getByText(/未保留部分结果/).waitFor();
+          await failed;
+          assert.match(pending.failure()?.errorText || "",/ABORTED/);
+          assert.deepEqual(offsets.splice(0),[0]);
+          console.log("PASS 停止跨页读取已中止在途请求，未交付部分行");
+          continue;
+        }
         await panel.getByRole("button", { name: "暂停读取" }).click();
         hold.resume.resolve();
         hold = null;
@@ -121,6 +173,16 @@ async function scale(page, update) {
       }
       await panel.getByText(/已加载 501 条/).waitFor();
       assert.deepEqual(offsets, [0,0,500]);
+      if (lean) {
+        for (const shape of projections) assert.deepEqual(shape,{fields:["amount","name","updatedAt"],expand:false});
+        console.log("PASS 全部跨页标量预览仅查询金额、名称和版本，不展开额外关联");
+        await panel.getByRole("button",{name:"选择全部匹配"}).click();
+        await panel.getByRole("button",{name:"清空行选择"}).click();
+        await panel.getByRole("button",{name:"撤销上次选行"}).click();
+        await panel.getByText(/已选择 501 条/).waitFor();
+        await panel.getByRole("button",{name:"清空行选择"}).click();
+        console.log("PASS 501 行跨段撤销恢复");
+      }
       await panel.getByLabel("起始序号").fill("498");
       await panel.getByLabel("截止序号").fill("502");
       await panel.getByRole("button", { name: "选入区间" }).click();

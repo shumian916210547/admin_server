@@ -366,6 +366,22 @@ async function verifyDynamicQuery(admin, other, page) {
     const body = { className, filters: [filter], select: ["updatedAt"], limit: 2, exportColumns: ["amount"] };
     /** @param {object} client 内存会话。 @param {object} patch 请求变体。 @param {boolean} csrf 是否携带 CSRF。 @returns {Promise<object>} 实际复核结果。 */
     const check = (client, patch = {}, csrf = true) => api(client, "/api/data/query", { method: "POST", body: { ...body, ...patch }, csrf });
+    if (process.env.ADMIN_TEST_PICK === "1") {
+      const read = Parse.Query.prototype.find;
+      let configReads = 0;
+      try {
+        /** @param {...unknown} args 只计数企业字段查询。 @returns {Promise<unknown>} 原查询不变。 */
+        Parse.Query.prototype.find = function(...args) {
+          if (this.className === "Schema") configReads++;
+          return read.apply(this,args);
+        };
+        assert.equal((await check(admin,{limit:0})).status,400);
+        assert.equal(configReads,0);
+        assert.equal((await check(admin)).status,200);
+        assert.equal(configReads,1);
+        console.log("PASS 无效复验清单不再查询字段，合法复验一次实时读取");
+      } finally { Parse.Query.prototype.find = read; }
+    }
     const result = await check(admin);
     assert.equal(result.status, 200);
     assert(result.data.exportVerified);
