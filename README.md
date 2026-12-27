@@ -35,7 +35,7 @@ Shumian Vue Admin 的后端服务。当前运行架构是 **Express BFF + 内网
 
 ### 环境要求
 
-- Node.js 20+
+- Node.js 24.24.0 或更高的 24.x
 - PostgreSQL 14+
 
 ```powershell
@@ -203,7 +203,7 @@ npm run test:collab-browser
 
 通用日期载荷沿用 `{__type: "Date", iso: ISO8601字符串}`；日期区间使用 `greaterThanOrEqualTo` / `lessThanOrEqualTo`，服务端仅允许真实 Date 字段，继续与认证会话的租户/用户范围取交集。上述离线回归不能替代真实 PostgreSQL、CSRF、文件及会话联调。
 
-依赖覆盖将 busboy、GraphQL 工具、follow-redirects 和 UUID 固定在已修复的兼容版本范围。GraphQL 工具的 promise helper 保持 1.3.x 以支持 Node.js 20；UUID 保持 CommonJS v4 调用兼容。当前生产依赖审计为 0 漏洞；更新覆盖规则后应执行回归。完整记录见 [功能与界面质量报告](docs/ADMIN_QUALITY_REPORT.md)。
+依赖覆盖将 busboy、GraphQL 工具、follow-redirects 和 UUID 固定在已修复的兼容版本范围。GraphQL 工具的 promise helper 保持 1.3.x 以保持本次升级的依赖解析不变；UUID 保持 CommonJS v4 调用兼容。当前生产依赖审计为 0 漏洞；更新覆盖规则后应执行回归。完整记录见 [功能与界面质量报告](docs/ADMIN_QUALITY_REPORT.md)。
 
 主动退出会话会在服务端按已验证的企业、用户和 JWT jti 写入撤销标记，再清除 Cookie；旧 Cookie 重放会被拒绝，同一账号的其他设备保持登录。
 
@@ -242,3 +242,7 @@ npm run test:collab-browser
 系统管理员通过 `POST /api/positions/:positionId/preview` 携带 CSRF、`pagePermissions` 完整草稿、可选 `name` 与 `page`（正整数，默认 1）预览当前企业的普通岗位。复用保存的页面和按钮校验，按配置的页面返回差异、成员数量、停用数量及每页 10 人。仅读取，不修复配置。动态业务授权同时校验企业、岗位和路由；旧数据中的跨企业授权、非数组权限将失效。升级前复核此类历史记录，必要时通过本企业岗位管理重新授权。
 
 在隔离后端独立执行 `ADMIN_TEST_POSITION=1 npm run test:integration`，验证普通成员、CSRF、跨租户、11 位成员分页、取消后数据不变、390px 与历史错配授权。不要把所有领域的登录测试叠加在同一集群，以免触发登录限流。
+
+## 生产容器验证
+
+见 [运行时升级与容器验收](docs/RUNTIME.md)。默认仅以 node 身份启动，持久化目录须由该身份读写。
