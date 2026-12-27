@@ -1260,3 +1260,12 @@ API 先行。原路径 GET /api/online-members 保留原有字段，新加读取
 需要全部会话退出时，原强制下线按开始时间读取，按批撤销，已过期记录跳过，兼顾缺少到期时间的旧登记。达到安全上限或中途失败，前批仍可能生效。重新核对剩余会话。下线不能阻止新登录。冻结可以使用原有整分钟或指定恢复时间，按设备时区输入并核对 UTC，服务器限制为未来一分钟至三十天。冻结和撤销不是同一事务，异常时请确认状态再操作。
 
 先 API 再 Web。新增 POST /api/online-members/:userId/revoke-selection，仅收 sessions 中的 objectId 和 lastSeenAt。冻结可传 until 或 durationMinutes。沿用当前企业、管理员和 CSRF 约束，无新迁移。ADMIN_TEST_ROSTER=1 覆盖交接、失联与分批。产品对照参考 [Keycloak 会话管理](https://www.keycloak.org/docs/latest/server_admin/)，仅用于判断会话级与账号级操作的区别，未引入第三方登录。
+
+
+## 工作台待办核对
+
+2026-12-27 PST。首页「我的待办」展开「按页面、期限与工时筛选」，可按关联菜单、未关联、截止区间、七天或待安排日期与工时条件查找本人的可见事项。七天从设备日历今天起含首尾。起止不完整、反向时不放宽匹配。工时核查区分零实耗和未填写。只用同时有预计和实耗的事项求差，正数代表超出预计。汇总覆盖匹配的所有段，分类按钮仍显示各自总量。
+
+切换分类和编辑后保留检索，清空待办筛选后才能清理当前可见的全部已办。排序不改动原任务、安排或保存次序。筛选留在组件内，刷新页面后还原。沿用既有登录身份、授权页面和个人任务接口，不上传筛选词，不需要迁移。以 ADMIN_TEST_DESK=1 ADMIN_TEST_TASK_REVIEW=1 验证。
+
+参考 [Todoist 官方组合筛选说明](https://www.todoist.com/help/todoist/features/introduction-to-filters-V98wIH) 中日期与优先级的组合思路，本工作台使用显式控件，便于直接解释当前匹配范围。
