@@ -131,6 +131,10 @@ module.exports = async function firstUse(browser) {
     measure("建立组织");
     await navigate("/system/table");
     await click(button("新建"));
+    if (process.env.ADMIN_TEST_COMPOSER === "1") {
+      await require("./composer-browser")({ page, dialog, width, click, fill, button, submit });
+      await click(button("新建"));
+    }
     if (process.env.ADMIN_TEST_DRAFT === "1") {
       await checkBlueprint();
       await click(button("新建"));

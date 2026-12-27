@@ -269,3 +269,7 @@ POST /api/account/sessions/revoke 保留 CSRF、本人、企业及当前会话�
 个人清单模板复用 desk 偏好，按当前用户、企业和 revision 比较更新。GET /account/desk 返回 checklistSupport，不预取模板正文。POST 的 checklists 只读目录，saveChecklist、dropChecklist、runChecklist 与排期共用限流和 CSRF。服务端仅接受已授权菜单，每次从当前授权过滤目录。任一步失权则整套模板不可见，不能凭标识覆盖、删除或执行。已经生成的待办仍逐项鉴权。
 
 每人至多 8 套，每套 2 至 10 步，保持最多 60 条待办。后端按起始日、偏移、周末规则重算预览日期，检查同名同页同日冲突，再将整批新事项按工作区版本一次写入。不接受任意跳转或自动执行业务动作。旧应用忽略模板，生成任务仍是普通待办。批次进度只基于授权且保留的任务，不作为永久办理记录。
+
+## 私人建表模板
+
+POST /api/schema-library 仅供已登录的当前企业管理员，要求 CSRF 且按企业和本人限流。list、create、update、restore、remove 只在 admin_workspace.preferences 的 schema-library:v1 范围工作。快照依据公司、用户与整体 revision 比较交换，旧版本 409。只存经过建表草稿检查的标量定义，拒绝客户端提供身份、组件、默认值或权限。旧版本只保留一份，每项最多 32 列，个人最多 6 项，总 JSON 保守限制 90000 字节。预检定位为附加响应，先检查字段及表名格式，再读取必要元数据。模板操作不会触发建表、生成菜单或分配岗位。

@@ -10,8 +10,9 @@ const filename = path.resolve(__dirname, "../services/parse-data.service.js");
 const requireService = createRequire(filename);
 const queries = [];
 let savedDate;
-Parse.Schema.all = async () => [{ className: "RegressionRecord", fields: { at: { type: "Date" }, title: { type: "String" }, amount: { type: "Number" } } },
-  { className: "_User", fields: { at: { type: "Date" } } }];
+let schemaReads = 0;
+Parse.Schema.all = async () => (schemaReads++, [{ className: "RegressionRecord", fields: { at: { type: "Date" }, title: { type: "String" }, amount: { type: "Number" } } },
+  { className: "_User", fields: { at: { type: "Date" } } }]);
 /** @returns {Promise<Array>} 记录真实 Query 编码结果，返回空数据，不执行网络请求。 */
 Parse.Query.prototype.find = async function () { queries.push(this.toJSON()); return []; };
 Parse.Query.prototype.count = async function () { return 0; };
@@ -34,6 +35,12 @@ async function main() {
     className: "Company", nickName: "保留表", organizationScoped: true, generate: true,
     fields: ["code", "Code", "operation"].map((key) => ({ key, label: "编号", type: "String", show: false, search: false })),
   };
+  const invalid = await loaded.exports.inspectDraft(auth, { ...draft, className: "TestDraft" });
+  assert.equal(schemaReads, 0);
+  assert.equal(queries.length, 0);
+  assert.deepEqual(invalid.targets.filter((item) => item.part === "key").map((item) => item.row), [2, 3]);
+  assert(invalid.warnings.some((note) => note.includes("第 2 行与第 1 行")));
+  console.log("PASS 无效字段草稿跳过全局 Schema、企业与路由查询，关联重复标题的原行和问题位置");
   const check = await loaded.exports.inspectDraft(auth, draft);
   assert(check.issues.some((issue) => issue.includes("重复")));
   assert(check.issues.some((issue) => issue.includes("系统字段")));
