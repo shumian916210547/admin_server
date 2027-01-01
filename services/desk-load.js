@@ -84,6 +84,7 @@ function changeLoad(content, tasks, command, valid) {
       (spent !== null && (!Number.isInteger(spent) || spent < 0 || spent > 100000))) {
       throw badRequest("估时为 1 至 1440 分钟，实耗为 0 至 100000 分钟，留空清除");
     }
+    if (item.journal && spent !== item.spent) throw badRequest("该事项已有日记录，请在记工簿核对后修改");
     if (estimate === null) delete item.estimate;
     else item.estimate = estimate;
     if (spent === null) delete item.spent;

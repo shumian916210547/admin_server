@@ -623,3 +623,7 @@ GET /api/organization/overview?layout=directory 只读本企业平铺组织。�
 2026-12-27 PST。管理员先选定组织，点击「核对组织引用」。范围包括本企业直属下级、按主组织或多选关联去重的成员、显式组织数据范围，含停用成员。两类人数可重叠。若仍有这些引用，业务指针标记为尚未检查，先处理明确阻塞项再复查。均为零时只显示业务指针是否存在，不返回表名、字段名或业务明细。仅覆盖现有组织引用规则，不能识别自由文本或外部系统依赖。
 
 GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统管理员，按账号与企业每分钟 24 次，不缓存。原 DELETE 仍单独验证管理员、CSRF、当前企业、下级、成员和业务引用，不采信预检回执。检查与实际删除之间没有跨表事务保证，操作前应暂停并发配置并备份。删除结果未知时先刷新，禁止凭旧列表重发。原 API 不提供只读核对，先升级 API，无迁移。ADMIN_TEST_ORG_GUARD=1 仅在隔离集群合成组织中验证。
+
+### 个人记工簿
+
+已登录工作台的 GET 和 POST 在可用时返回 journalSupport。POST /api/account/desk 以 action=journal 和 revision 提交，针对当前可见的 id 和 day 运行 set 或 assign（minutes），move（target、date）或 remove。日记录存入对应事项的 journal，未分配分钟存入 unallocated，spent 始终包含两者。工作台版本控制整次移记，旧 effort 命令无法覆盖已分日的累计。按工作日和事项归集在客户端进行。集成验收可用 ADMIN_TEST_DESK=1 ADMIN_TEST_JOURNAL=1 npm run test:integration。
