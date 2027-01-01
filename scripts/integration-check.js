@@ -1991,6 +1991,8 @@ async function verifyDesk(admin, other, page) {
   await page.locator(".el-message-box").getByRole("button", { name: "确认" }).click();
   await desk.getByText(/开启后仅记住/).waitFor();
   await desk.locator(".desk__row .el-checkbox").click();
+  await page.waitForFunction(() => document.activeElement === document.querySelector(".desk h2"));
+  console.log("PASS 结单后空列表焦点回到工作台标题");
   await desk.getByRole("button", { name: "已完成 1" }).click();
   await desk.getByText("清理已完成", { exact: true }).click();
   await page.locator(".el-message-box").getByRole("button", { name: "确认" }).click();

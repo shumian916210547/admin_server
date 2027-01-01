@@ -45,7 +45,11 @@ module.exports = async function verifyPlanning({ admin, other, api, page, desk, 
     const planner = page.getByRole("dialog", { name: "个人排期" });
     const button = (name) => planner.getByRole("button", { name, exact: true });
     const message = page.locator(".el-message-box:visible");
-    const accept = () => message.getByRole("button", { name: "继续保存" }).click();
+    /** @returns {Promise<void>} 等待本次确认层退出，避免下一操作命中仍在过渡的弹窗。 */
+    async function accept() {
+      await message.getByRole("button", { name: "继续保存" }).click();
+      await message.waitFor({ state: "hidden" });
+    }
     await planner.getByText("按周期创建", { exact: true }).click();
     await planner.getByLabel("事项标题").fill("排期;回访," + width);
     await planner.getByLabel("首次日期").fill(firstDate);
@@ -54,6 +58,7 @@ module.exports = async function verifyPlanning({ admin, other, api, page, desk, 
     await planner.getByLabel("全部标为重要").check();
     await button("确认排期").click();
     await message.getByRole("button", { name: "取消" }).click();
+    await message.waitFor({ state: "hidden" });
     assert.equal((await api(admin, url)).data.tasks.length, 0);
     await button("确认排期").click();
     await accept();
@@ -71,7 +76,14 @@ module.exports = async function verifyPlanning({ admin, other, api, page, desk, 
     await planner.getByLabel("移动天数").fill("2");
     await planner.getByText(/2028-02-29 → 2028-03-02/).waitFor();
     await button("确认改期").click();
+    await message.getByText("确认按预览修改 2 项的日期？").waitFor();
+    const savedDates = page.waitForResponse(response => response.url().endsWith("/api/account/desk") &&
+      response.request().method() === "POST" && response.request().postDataJSON().action === "reschedule");
     await accept();
+    const response = await savedDates;
+    assert.equal(response.status(), 200);
+    assert.equal(response.request().postDataJSON().rows.length, 2);
+    console.log("PASS 浏览器提交两条预览改期并收到 200", width);
     await planner.getByText("已按预览改期").waitFor();
     await list.first().getByText(/2028-02-02/).waitFor();
     await list.nth(1).getByText(/2028-03-02/).waitFor();
@@ -114,7 +126,14 @@ module.exports = async function verifyPlanning({ admin, other, api, page, desk, 
   const titleBox = editor.getByPlaceholder("例如复核新成员的岗位");
   const saveTask = () => editor.getByRole("button", { name: "保存待办" }).click();
   const refreshTask = () => editor.getByRole("button", { name: "刷新工作台" }).click();
+  await desk.getByLabel("检索当前待办分类").fill("交接");
+  await desk.getByText("匹配 1 项", { exact: true }).waitFor();
+  await desk.getByLabel("检索当前待办分类").fill("");
   await openEdit();
+  await titleBox.fill("暂不保存");
+  await page.keyboard.press("Escape");
+  await page.locator(".el-message-box").getByRole("button", { name: "取消" }).click();
+  assert.equal(await titleBox.inputValue(), "暂不保存");
   await titleBox.fill("本机修改");
   await editor.getByText("重要", { exact: true }).click();
   const moved = await post(admin, { action: "edit", revision: added.data.revision, id: active.id,
@@ -186,6 +205,17 @@ module.exports = async function verifyPlanning({ admin, other, api, page, desk, 
   assert.equal(await desk.locator("article").count(), 4);
   await desk.getByRole("button", { name: "分段浏览" }).click();
   assert.equal(await desk.locator("article").count(), 8);
+  await desk.getByLabel("跳到待办段").selectOption("7");
+  await desk.getByText("正在显示第 57–60 项，共 60 项").waitFor();
+  assert(await desk.locator("article").first().evaluate(el => el === document.activeElement));
+  await desk.getByLabel("跳到待办段").selectOption("0");
+  await desk.getByRole("button", { name: "添加待办" }).click();
+  const newTask = page.getByRole("dialog", { name: "添加待办" });
+  await newTask.getByText(/已达 60 项上限/).waitFor();
+  assert(await newTask.getByRole("button", { name: "保存待办" }).isDisabled());
+  await newTask.getByRole("button", { name: "取消" }).click();
+  await newTask.waitFor({ state: "hidden" });
+  console.log("PASS 一项仍可检索、取消放弃保留草稿、60 项跳段焦点与容量提示");
   for (let part = 1; part <= 7; part++) await desk.getByRole("button", { name: "下一段" }).click();
   await desk.getByText("第 8 / 8 段").waitFor();
   assert.equal(await desk.locator("article").count(), 4);

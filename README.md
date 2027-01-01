@@ -2,7 +2,7 @@
 
 > **最新正式版** 请核对 [API Releases](https://github.com/shumian916210547/admin_server/releases/latest) 与 [Web Releases](https://github.com/shumian916210547/vue_admin/releases/latest)。此版本配套文档为 [API v1.12.0](https://github.com/shumian916210547/admin_server/blob/v1.12.0/README.md) · [Web v0.13.0](https://github.com/shumian916210547/vue_admin/blob/v0.13.0/README.md) · [升级与回退](docs/UPGRADE_2026_12.md)。
 >
-> **master 可能包含未发布功能。** 即使 package 版本号相同，按标签安装也请核对相应标签文档。使用主干时记录两仓的完整提交号。
+> **master 可能包含未发布功能。** 即使 package 版本号相同，按标签安装也请核对相应标签文档。使用主干时记录两仓的完整提交号。详见[2027 年 1 月 1 日主干更新与升级指南](docs/MASTER_2027_01_01.md)。
 
 [![API CI](https://github.com/shumian916210547/admin_server/actions/workflows/ci.yml/badge.svg)](https://github.com/shumian916210547/admin_server/actions/workflows/ci.yml)
 
