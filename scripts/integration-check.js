@@ -765,6 +765,9 @@ async function verifyDynamicQuery(admin, other, page) {
     if (process.env.ADMIN_TEST_LEDGER === "1") {
       await require("./ledger-browser")({ className, company, admin, other, api, page });
     }
+    if (process.env.ADMIN_TEST_OPERATIONS === "1") {
+      await require("./operations-browser")({ className, company, page });
+    }
     if (process.env.ADMIN_TEST_REPORTS === "1") {
       await require("./report-browser").capacity({ className, company, admin, other, api, page });
     }
@@ -2146,7 +2149,7 @@ async function main() {
     assert.equal((await api(admin, "/api/schema", { method: "POST", body: { className, fields: [
       { name: "name", type: "String" }, { name: "at", type: "Date" }, { name: "active", type: "Boolean" }, { name: "amount", type: "Number" },
       ...(process.env.ADMIN_TEST_CALENDAR_REPORT === "1" ? [{ name: "finish", type: "Date" }] : []),
-      ...(process.env.ADMIN_TEST_REPORTS === "1" ? [{ name: "basis", type: "Number" }] : []),
+      ...(process.env.ADMIN_TEST_REPORTS === "1" || process.env.ADMIN_TEST_OPERATIONS === "1" ? [{ name: "basis", type: "Number" }] : []),
     ] } })).status, 201);
     const row = await api(admin, `/api/data/${className}`, { method: "POST", body: { attributes: {
       name: "持久化测试", at: { __type: "Date", iso: "2026-11-01T12:00:00.000Z" }, active: false,
