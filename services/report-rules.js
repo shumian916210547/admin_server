@@ -1,6 +1,7 @@
 "use strict";
 
 const { badRequest, HttpError } = require("../lib/http-error");
+const { options, summarizeOperations } = require("./operations-report");
 const { parameters, calendar } = require("./calendar-report");
 const { units } = require("./board-rules");
 
@@ -12,9 +13,11 @@ function projection(input) {
   const { mode, key, group, second, floor, target, pack } = input || {};
   const single = mode === "supply";
   const dates = parameters(input || {});
-  const shape = ["mode", "className", "key", "group", "filters", ...(single ? ["floor", "target", "pack"] : ["second", ...(dates || [])])];
-  const columns = [key, ...(single ? [] : [second]), ...(group === null ? [] : [group])];
-  if ((!dates && !["supply", "gap", "value", "weighted", "ratio", "gross", "fill", "accuracy"].includes(mode)) ||
+  const extra = options(input || {});
+  const params = extra || (single ? ["floor", "target", "pack"] : ["second", ...(dates || [])]);
+  const shape = ["mode", "className", "key", "group", "filters", ...params];
+  const columns = [key, ...(params.includes("second") ? [second] : []), ...(group === null ? [] : [group])];
+  if ((!extra && !dates && !["supply", "gap", "value", "weighted", "ratio", "gross", "fill", "accuracy"].includes(mode)) ||
       Object.keys(input).some((name) => !shape.includes(name)) ||
       columns.some((name) => typeof name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(name)) ||
       new Set(columns).size !== columns.length) throw badRequest("请选择有效且不同的业务列");
@@ -44,6 +47,7 @@ function result(n, scale, den = 1n) {
  */
 function summarize(rule, rows) {
   const { mode } = rule;
+  if (options(rule)) return summarizeOperations(rule, rows, result);
   if (parameters(rule)) return calendar(rule, rows, result);
   const single = mode === "supply";
   const pack = single ? units(rule.pack) : 0n;

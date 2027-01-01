@@ -684,3 +684,7 @@ GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统�
 ## 待办执行与跟进（主干）
 
 从首页拆分事项、复用步骤、跟进阻塞和核对按期交付。含旧数据与回退边界的[操作手册](docs/SYSTEM_USAGE.md#任务执行跟进与按期回顾)。升级顺序为 API、Web，无新增迁移。
+
+## 运营报表（主干）
+
+从「经营试算」核对装箱、抽检、规格、销售、核销、进出与分布，筛选异常分组并按需要下载。参见[口径及算例](docs/SYSTEM_USAGE.md#运营数值核对)。先更新 API，再更新 Web，数据库结构不变。
