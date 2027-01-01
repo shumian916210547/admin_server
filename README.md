@@ -51,7 +51,9 @@ Shumian Vue Admin 的后端服务。当前运行架构是 **Express BFF + 内网
 ### 环境要求
 
 - Node.js 24.24.0 或更高的 24.x
-- PostgreSQL 14+
+- PostgreSQL：新部署建议使用 17 的最新小版本（当前 CI 与容器验收覆盖 17）。PostgreSQL 14 已于 2026-11-12 结束上游支持，不建议新部署；其他大版本请在隔离环境验证兼容性。参见[官方版本支持表](https://www.postgresql.org/support/versioning/#releases)（2027-01-01 PST 核对）。
+
+已有 PostgreSQL 14 的站点请单独规划数据库大版本升级，在备份副本中演练恢复与业务回归。应用源码升级及工作区迁移脚本不会自动升级 PostgreSQL；不可直接把旧大版本数据目录交给新的容器镜像。遵循[上游升级说明](https://www.postgresql.org/docs/current/upgrading.html)，先验证数据与扩展兼容性，再安排实际切换。
 
 ```powershell
 Copy-Item .env.example .env
@@ -105,7 +107,7 @@ ONLYOFFICE 的浏览器地址必须能被前端访问，BFF 地址必须能访�
 
 ## 安全依赖维护
 
-锁文件固定已修复已知安全公告的 Axios 1.x、fast-xml-parser 5.x 以及 MongoDB 7.x、ws 8.x、websocket-driver、node-forge 与 semver 的传递版本。后端生产架构使用 PostgreSQL；MongoDB 是 Parse Server 的传递依赖，不代表启用了 MongoDB。保留 Parse Server 9.x，不使用 `npm audit fix --force` 降级；更新锁文件后运行 `npm ci`、`npm run audit:prod`、`npm run test:http` 与 `npm run test:regression`，并在实际部署前运行隔离数据库/业务回归。
+锁文件固定已修复已知安全公告的 Axios 1.x、fast-xml-parser 5.x 以及 MongoDB 7.x、ws 8.x、websocket-driver、node-forge 与 semver 的传递版本。后端生产架构使用 PostgreSQL；MongoDB 是 Parse Server 的传递依赖，不代表启用了 MongoDB。2027-01-01 PST 的依赖审计提示 node-forge 1.4.5 已不符合最新公告，当前锁定为 1.7.0（同主版本）；保留 Parse Server 9.x，不使用 `npm audit fix --force` 降级；更新锁文件后运行 `npm ci`、`npm run audit:prod`、`npm run test:http` 与 `npm run test:regression`，并在实际部署前运行隔离数据库/业务回归。
 
 ## API 概览
 
