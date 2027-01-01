@@ -41,7 +41,7 @@
     "security:harden": "node scripts/harden-parse.js",
     "security:check": "node scripts/security-check.js",
     "check": "node scripts/check.js",
-    "test:regression": "node scripts/data-regression-check.js && node scripts/view-regression.js && node scripts/governance-regression.js && node scripts/intake-regression.js && node scripts/review-regression.js && node scripts/journal-regression.js",
+    "test:regression": "node scripts/data-regression-check.js && node scripts/view-regression.js && node scripts/governance-regression.js && node scripts/intake-regression.js && node scripts/review-regression.js && node scripts/journal-regression.js && node scripts/progress-regression.js",
     "test:http": "node scripts/http-regression-test.js",
     "test:admin-ui": "node scripts/admin-ui-regression.js",
     "test:integration": "node scripts/integration-check.js",

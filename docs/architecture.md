@@ -627,3 +627,7 @@ GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统�
 ### 个人记工簿
 
 已登录工作台的 GET 和 POST 在可用时返回 journalSupport。POST /api/account/desk 以 action=journal 和 revision 提交，针对当前可见的 id 和 day 运行 set 或 assign（minutes），move（target、date）或 remove。日记录存入对应事项的 journal，未分配分钟存入 unallocated，spent 始终包含两者。工作台版本控制整次移记，旧 effort 命令无法覆盖已分日的累计。按工作日和事项归集在客户端进行。集成验收可用 ADMIN_TEST_DESK=1 ADMIN_TEST_JOURNAL=1 npm run test:integration。
+
+### 执行进度
+
+工作台的 progressSupport 表示支持 steps（有序的 title、done 列表）、promoteStep（已保存的 index，从 0 开始）、follow（kind、day、reason、next）、deferFollow（day）及 resolveFollow。均由本人在同一 revision 上操作当前可见事项。finish、settle、taskBatch 复用完成状态转换，批次含未解决跟进或未完成步骤时整批不写入。completedAt 以服务端 ISO 时间保存，仅标识本次完成。运行 ADMIN_TEST_DESK=1 ADMIN_TEST_PROGRESS=1 npm run test:integration 验证。
