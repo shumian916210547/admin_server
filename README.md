@@ -676,3 +676,7 @@ GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统�
 
 
 配套主干验收可在构建相邻 Web 后，运行 `ADMIN_TEST_WEATHER=off ADMIN_TEST_QUERY=1 npm run test:integration`。临时同源站点直接提供 Web 手册的关闭示例，阻断并统计跨源 HTTP 请求与设备定位尝试，验证真实登录、首页恢复、业务表检索和 CSV。与 `ADMIN_TEST_WEATHER=1` 的合成天气交互场景分开运行。
+
+## 个人记工簿（主干）
+
+首页可按工作日登记实耗、从旧累计划入、移记和撤销，按自然周核对可用时间与页面分布，并下载明细。见[使用和回退说明](docs/SYSTEM_USAGE.md#按工作日记工与周报)。先更新 API，再更新 Web，沿用已有工作区迁移。

@@ -528,7 +528,7 @@ router.get("/account/desk", asyncHandler(async (req, res) => {
  */
 router.post("/account/desk", csrfGuard, rateLimit({
   windowMs: 60_000, limit: 45, keyGenerator: (req) => `${req.auth.companyId}:${req.auth.userId}`, standardHeaders: "draft-8", legacyHeaders: false,
-  skip: (req) => !["calendar", "effort", "previewLoad", "scheduleLoad", "series", "reschedule", "settle", "taskBatch", "saveChecklist", "dropChecklist", "runChecklist"].includes(req.body?.action),
+  skip: (req) => !["journal", "calendar", "effort", "previewLoad", "scheduleLoad", "series", "reschedule", "settle", "taskBatch", "saveChecklist", "dropChecklist", "runChecklist"].includes(req.body?.action),
   message: { error: { code: "PLANNING_BUSY", message: "排期操作频繁，请稍后重试" } },
 }), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "no-store").json({ data: await desk(req.auth, req.body || {}), requestId: req.requestId });
