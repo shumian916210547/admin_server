@@ -68,6 +68,34 @@ module.exports = async function verifyProgress({ admin, other, api, page, desk, 
   await capture("follow-mobile");
   await post({ action: "finish", id, enabled: true }, 400);
   await page.reload();
+  if (process.env.ADMIN_TEST_BRIEF === "1") {
+    const before = await read();
+    await desk.getByRole("button", { name: "交接核对" }).click();
+    const brief = page.getByRole("dialog", { name: "交接核对" });
+    await brief.getByLabel("只看晚于截止日的事项").check();
+    await brief.getByLabel("交接 结算", { exact: true }).check();
+    assert.equal(await brief.getByRole("checkbox", { name: "交接 寄送" }).count(), 0);
+    const preview = brief.getByLabel("简报预览", { exact: true });
+    assert(!/有差异|核对金额|备份回执|寄送/.test(await preview.inputValue()));
+    await brief.getByLabel("包含下一步原文").check();
+    const expected = await preview.inputValue();
+    assert(expected.includes("核对金额") && expected.includes("晚于截止") && !expected.includes("有差异") && !expected.includes(id));
+    assert(await brief.locator(".brief").evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+    if (process.env.ADMIN_TEST_SCREENSHOTS) await brief.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, "brief-mobile.png") });
+    await brief.getByRole("button", { name: "复验并下载简报" }).click();
+    const waiting = page.waitForEvent("download");
+    await page.locator(".el-message-box").getByRole("button", { name: "下载到本机" }).click();
+    const file = await waiting;
+    assert.equal(await require("node:fs/promises").readFile(await file.path(), "utf8"), expected);
+    await brief.getByText("已发起下载。没有发送消息。").waitFor();
+    await brief.getByRole("button", { name: "核对截止日 结算" }).click();
+    const edit = page.getByRole("dialog", { name: "编辑待办" });
+    assert.equal(await edit.getByPlaceholder("例如复核新成员的岗位").inputValue(), "结算");
+    await edit.getByRole("button", { name: "取消" }).click();
+    await edit.waitFor({ state: "hidden" });
+    assert.equal((await read()).revision, before.revision);
+    console.log("PASS 390px 晚于截止日范围、简报下一步选择、内容与下载逐字相同、返回编辑原项且个人版本未变");
+  }
   await desk.getByRole("button", { name: "应跟进 1" }).click();
   assert.equal(await desk.locator(".desk__row").count(), 1);
   await trigger.click();
