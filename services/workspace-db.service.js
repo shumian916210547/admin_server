@@ -50,6 +50,10 @@ async function preferences(auth, scope, change, db = pool) {
     return rows[0] || { revision: 0, content: {} };
   } catch (error) {
     if (error instanceof HttpError) throw error;
+    // PostgreSQL 对 JSONB 文本按实际字节限制，不能用前端字符数提前截断。
+    if (change && scope === "desk" && error.code === "23514" && error.constraint === "preferences_content_check") {
+      throw new HttpError(422, "DESK_FULL", "个人工作台容量已满，请先整理不再使用的事项或模板");
+    }
     throw new HttpError(503, "WORKSPACE_UNAVAILABLE", "个人工作区暂不可用，请检查迁移和数据库连接");
   }
 }

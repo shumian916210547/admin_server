@@ -1,6 +1,7 @@
 "use strict";
 const { empty, preview, changeLoad } = require("./desk-load");
 
+const { progress, markCompletion } = require("./desk-progress");
 const { changeJournal } = require("./desk-journal");
 const { applyTaskBatch } = require("./task-batch");
 const Parse = require("parse/node");
@@ -122,12 +123,14 @@ async function desk(auth, command) {
   const [ids, state] = await Promise.all([menuIds(auth), preferences(auth, "desk")]);
   const content = { pins: [], recent: [], tracking: false, tasks: [], ...state.content };
   let revision = state.revision;
+  // 预览、保存和普通读取始终返回一致的能力，避免试排后丢失工作台入口。
+  const capabilities = { journalSupport: true, taskBatch: true, planning: true, checklistSupport: true, progressSupport: true };
   const capacity = content.calendar || empty;
   if (command?.action === "previewLoad") {
     if (command.revision !== revision) throw conflict();
     const snapshot = visible(content, ids);
     const proposal = preview(snapshot.tasks, capacity, command, calendarDay);
-    return { revision, journalSupport: true, taskBatch: true, planning: true, checklistSupport: true, capacity, proposal, ...snapshot };
+    return { revision, ...capabilities, capacity, proposal, ...snapshot };
   }
   const catalog = ["checklists", "saveChecklist", "dropChecklist", "runChecklist"].includes(command?.action);
   if (command !== undefined && command?.action !== "checklists") {
@@ -135,7 +138,10 @@ async function desk(auth, command) {
     if (command.revision !== revision) throw conflict();
     if (["pin", "unpin", "promote", "visit"].includes(action) && !ids.has(page)) throw forbidden("目标页面不可用");
     const pins = content.pins.filter((item) => ids.has(item));
-    if (action === "journal") {
+    const closed = new Set(content.tasks.filter(item => item.done).map(item => item.id));
+    if (["steps", "promoteStep", "follow", "deferFollow", "resolveFollow"].includes(action)) {
+      progress(content, visible(content, ids).tasks, command, calendarDay);
+    } else if (action === "journal") {
       changeJournal(content, visible(content, ids).tasks, command, calendarDay);
     } else if (action === "taskBatch") {
       applyTaskBatch(content, visible(content, ids).tasks, ids, command);
@@ -174,9 +180,10 @@ async function desk(auth, command) {
       else if (action === "remove") content.tasks = content.tasks.filter((item) => item.id !== id);
       else throw badRequest("待办状态无效");
     } else throw badRequest("不支持的工作台操作");
+    if (["finish", "settle", "taskBatch"].includes(action)) markCompletion(content.tasks, closed);
     revision = (await preferences(auth, "desk", { revision, content })).revision;
   }
-  return { revision, journalSupport: true, taskBatch: true, planning: true, checklistSupport: true, capacity: content.calendar || empty, ...visible(content, ids),
+  return { revision, ...capabilities, capacity: content.calendar || empty, ...visible(content, ids),
     ...(catalog ? { checklists: available(content, ids) } : {}) };
 }
 
