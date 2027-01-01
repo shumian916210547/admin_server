@@ -688,3 +688,7 @@ GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统�
 ## 运营报表（主干）
 
 从「经营试算」核对装箱、抽检、规格、销售、核销、进出与分布，筛选异常分组并按需要下载。参见[口径及算例](docs/SYSTEM_USAGE.md#运营数值核对)。先更新 API，再更新 Web，数据库结构不变。
+
+## 个人时段计划（主干）
+
+[安排准确时段、按空档试排与出勤日改期](docs/SYSTEM_USAGE.md#时段计划与工作日排期)。与截止日和实耗分开记录，先升级 API，再升级 Web，无新增迁移。

@@ -1999,6 +1999,10 @@ async function verifyDesk(admin, other, page) {
   assert.equal(end.tracking, false);
   assert.deepEqual(end.recent, []);
   assert.deepEqual(end.tasks, []);
+  if (process.env.ADMIN_TEST_SLOTS === "1") {
+    await require("./slots-browser")({ admin, other, api, page, desk, url });
+    end.revision = (await api(admin, url)).data.revision;
+  }
   if (process.env.ADMIN_TEST_PROGRESS === "1") {
     await require("./progress-browser")({ admin, other, api, page, desk, url });
     end.revision = (await api(admin, url)).data.revision;

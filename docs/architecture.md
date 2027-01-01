@@ -635,3 +635,7 @@ GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统�
 ### 运营数值模型
 
 沿用 /api/data/analysis/report 只读路由。operations-report 按模型声明参数列表，report-rules 只申请需要的列。空参数列表只读一列，specification 另带 low、high，roundTrip 另带绝对 tolerance。多列操作按行配对。件数仅接受安全整数，整件结果超出安全范围时整体拒绝。非整件量以原数字的十进制表示对齐，由现有结果转换统一处理精度边界。运行 ADMIN_TEST_QUERY=1 ADMIN_TEST_ANALYSIS=1 ADMIN_TEST_OPERATIONS=1 npm run test:integration 可复现 2000 行验收。
+
+### 本人时段
+
+slotSupport 表示工作台接受 action=slots。rows 是 1 至 20 个不重复的 id、slot 对，slot 包含公历 day 与日内整分钟 from、to，采用左闭右开区间。null 取消。只允许当前可见事项，批量更新核验最终状态后按工作台 revision 一次提交，不保存客户端推算的空档或容量。以 ADMIN_TEST_DESK=1 ADMIN_TEST_SLOTS=1 ADMIN_TEST_PLANNING=1 npm run test:integration 验证。
