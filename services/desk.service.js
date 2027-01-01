@@ -1,6 +1,7 @@
 "use strict";
 const { empty, preview, changeLoad } = require("./desk-load");
 
+const { changeSlots } = require("./desk-slots");
 const { progress, markCompletion } = require("./desk-progress");
 const { changeJournal } = require("./desk-journal");
 const { applyTaskBatch } = require("./task-batch");
@@ -124,7 +125,7 @@ async function desk(auth, command) {
   const content = { pins: [], recent: [], tracking: false, tasks: [], ...state.content };
   let revision = state.revision;
   // 预览、保存和普通读取始终返回一致的能力，避免试排后丢失工作台入口。
-  const capabilities = { journalSupport: true, taskBatch: true, planning: true, checklistSupport: true, progressSupport: true };
+  const capabilities = { journalSupport: true, taskBatch: true, planning: true, checklistSupport: true, progressSupport: true, slotSupport: true };
   const capacity = content.calendar || empty;
   if (command?.action === "previewLoad") {
     if (command.revision !== revision) throw conflict();
@@ -139,7 +140,9 @@ async function desk(auth, command) {
     if (["pin", "unpin", "promote", "visit"].includes(action) && !ids.has(page)) throw forbidden("目标页面不可用");
     const pins = content.pins.filter((item) => ids.has(item));
     const closed = new Set(content.tasks.filter(item => item.done).map(item => item.id));
-    if (["steps", "promoteStep", "follow", "deferFollow", "resolveFollow"].includes(action)) {
+    if (action === "slots") {
+      changeSlots(content, visible(content, ids).tasks, command, calendarDay);
+    } else if (["steps", "promoteStep", "follow", "deferFollow", "resolveFollow"].includes(action)) {
       progress(content, visible(content, ids).tasks, command, calendarDay);
     } else if (action === "journal") {
       changeJournal(content, visible(content, ids).tasks, command, calendarDay);
