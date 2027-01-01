@@ -696,3 +696,5 @@ GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统�
 在个人视图切换为业务卡片，可[临时查找、按组小计、定位原行](docs/SYSTEM_USAGE.md#本页查找与小计)。只操作本页已加载的可见字段，导出范围不变。开发环境的 `.nvmrc` 已与 CI 的 Node.js 24.24.0 对齐。
 
 物料清单可在导入前检查重复和空格，按需拼接编码、还原会计数、补齐前导零或仅处理选定行。参见[整理及预检步骤](docs/SYSTEM_USAGE.md#导入前核对编码和数量)。
+
+[交接核对](docs/SYSTEM_USAGE.md#待办交接核对)可先找出跟进或时段晚于截止的事项，再逐条勾选生成简报。只在本机下载，不转派任务。
