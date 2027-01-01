@@ -19,6 +19,55 @@ module.exports = async function prepareBrowser({ page, width, click, fill, butto
     if (req.url().endsWith("/api/intake")) observed.push(req.postDataJSON());
   }
   page.on("request", observe);
+  await panel.getByLabel("CSV 分隔符").selectOption(";");
+  await panel.locator('input[type="file"]').setInputFiles({
+    name: "fields.csv", mimeType: "text/csv",
+    buffer: Buffer.from("名称;库存;状态;更新日期\n０７;12.5%;S;20270101\n8;(2.50);S;20270102\n9;0;T;20270103"),
+  });
+  await act("修正草稿");
+  await click(panel.getByText("本批列检查", { exact: true }));
+  await panel.getByLabel("检查源列").selectOption({ label: "状态" });
+  await panel.getByText("本批 3 条 · 非空不同值 2 种 · 重复 1 组").waitFor();
+  await act("重复组 1 第 2 条");
+  assert(await panel.getByLabel("修正状态").evaluate(el => el === document.activeElement));
+  await click(panel.getByText("批量整理草稿", { exact: true }));
+  const staging = panel.locator(".prepare");
+  const modeSelect = staging.getByLabel("整理方式");
+  await modeSelect.selectOption("ascii");
+  await act("应用整理（1 格）");
+  await modeSelect.selectOption("pad");
+  await fill(staging.getByLabel("编码宽度"), "4");
+  await click(staging.getByText("选择应用行（3/3）"));
+  await staging.getByRole("checkbox", { name: "跳过原数据行 3" }).check();
+  await act("应用整理（2 格）");
+  assert.equal(await panel.getByLabel("修正名称").inputValue(), "0008");
+  await act("还原原格 名称");
+  assert.equal(await panel.getByLabel("修正名称").inputValue(), "8");
+  await act("撤销上一步");
+  await modeSelect.selectOption("join");
+  await staging.getByLabel("附加来源").selectOption({ label: "状态" });
+  await act("应用整理（3 格）");
+  for (const mode of ["percent", "negative", "date"]) {
+    await modeSelect.selectOption(mode);
+    await act(mode === "date" ? "应用整理（3 格）" : "应用整理（1 格）");
+  }
+  assert.equal(observed.length, 0);
+  await act("检查本批");
+  await panel.getByText(/预检通过 3 条/).waitFor();
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0].action, "preview");
+  assert.deepEqual(observed[0].cells, [["0007-S", "0.125", "S", "2027-01-01"],
+    ["0008-S", "-2.5", "S", "2027-01-02"], ["9-T", "0", "T", "2027-01-03"]]);
+  assert(await panel.locator(".intake").evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+  if (process.env.ADMIN_TEST_SCREENSHOTS) {
+    await panel.getByRole("region", { name: "预检通过的实际值" }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(process.env.ADMIN_TEST_SCREENSHOTS, "inbound-" + width + ".png") });
+  }
+  console.log("PASS 分号文件、列检查和重复定位、选择性补零、还原原格及撤销、拼接、会计数与八位日期，零后台写入并验证预检投影", width);
+  await act("清空输入");
+  await panel.getByLabel("CSV 分隔符").selectOption(",");
+  assert.equal(await button("确认新增 3 条", panel).count(), 0);
+  observed.length = 0;
   await fill(panel.getByLabel("源数据"), "名称\t库存\t状态\t更新日期\t忽略\n新带/N\t1,200.50\t\t2024/2/29\t不上传1\n" +
     "新夹\t0\t\t2026年1月1日\t不上传2\n新夹\t0\t\t2026年1月1日\t不上传3\n新座\t-1,005\tD\t2026.1.2\t不上传4");
   await act("解析粘贴表格");

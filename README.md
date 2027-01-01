@@ -694,3 +694,5 @@ GET /api/organization/nodes/:organizationId/dependencies 仅供本企业系统�
 [安排准确时段、按空档试排与出勤日改期](docs/SYSTEM_USAGE.md#时段计划与工作日排期)。与截止日和实耗分开记录，先升级 API，再升级 Web，无新增迁移。
 
 在个人视图切换为业务卡片，可[临时查找、按组小计、定位原行](docs/SYSTEM_USAGE.md#本页查找与小计)。只操作本页已加载的可见字段，导出范围不变。开发环境的 `.nvmrc` 已与 CI 的 Node.js 24.24.0 对齐。
+
+物料清单可在导入前检查重复和空格，按需拼接编码、还原会计数、补齐前导零或仅处理选定行。参见[整理及预检步骤](docs/SYSTEM_USAGE.md#导入前核对编码和数量)。
